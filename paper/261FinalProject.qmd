@@ -1,5 +1,5 @@
 ---
-title: "Remaining Federal Funding and Restoration of Disrupted NIH Grants: A Logistic Regression Analysis"
+title: 'Remaining Federal Funding and Restoration of Disrupted NIH Grants: A Logistic Regression Analysis\thanks{Project repository available at: \url{https://github.com/hpesoy/MATH261A-FinalProject}.}'
 author: "Yoseph Feleke"
 date: today
 abstract: |
