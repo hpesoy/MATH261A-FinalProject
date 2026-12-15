@@ -1,0 +1,587 @@
+---
+title: "Remaining Federal Funding and Restoration of Disrupted NIH Grants: A Logistic Regression Analysis"
+author: "Yoseph Feleke"
+date: today
+abstract: |
+  Understanding the factors associated with restoration of disrupted National Institutes of Health (NIH) grants is important for assessing the consequences of federal research funding disruptions. Using 5,722 disrupted award records, this study examines the association between remaining federal funding and restoration through logistic regression incorporating inverse hyperbolic sine transformations, natural cubic splines, administrative and temporal covariates, and award-level cluster-robust inference. Remaining funding exhibits a statistically significant, positive, and nonlinear association with restoration, with adjusted probabilities increasing from 44.3% at zero remaining funding to 81.9% at \$100,000 and 90.6% at \$1 million under the primary model. Five-fold award-grouped cross-validation yields an out-of-fold AUC of 0.868, while sensitivity analyses demonstrate that the broad funding relationship persists across alternative specifications. However, substantial sensitivity to unconfirmed restoration classifications at lower funding levels limits precise probability estimation, and the observational design precludes causal interpretation.
+format:
+  pdf:
+    documentclass: article
+    fontsize: 11pt
+    geometry: margin=1in
+    number-sections: true
+    fig-pos: htbp
+    colorlinks: true
+engine: knitr
+execute:
+  echo: false
+  warning: false
+  message: false
+editor: source
+bibliography: references.bib
+link-citations: true
+header-includes:
+  - \setlength{\parskip}{3pt}
+  - \setlength{\parindent}{0pt}
+  - \usepackage{needspace}
+---
+
+# Introduction
+
+Federal research funding supports scientific discovery, technological innovation, and public health research in the United States. Disruptions to National Institutes of Health (NIH) grants can interrupt ongoing research and create uncertainty regarding project continuation. Grant Witness documents these disruptions and subsequent restoration outcomes, including the reinstatement and unfreezing of affected awards [@ross2026; @scott2026].
+
+Although these records contain financial and administrative information, the relationship between remaining funding and restoration warrants statistical investigation. Restoration outcomes may also vary across funding institutes, grant mechanisms, and disruption periods. This study therefore investigates the following research question: *How is remaining federal funding associated with restoration among disrupted NIH grants, after adjusting for institute, activity code, and disruption timing?*
+
+Using 5,722 disrupted award records, this study develops logistic regression models incorporating transformed funding, natural cubic splines, and award-level cluster-robust inference. The results indicate a significant positive, nonlinear funding association that generally attenuates at higher funding levels. This relationship persists across alternative model specifications, although estimated restoration probabilities at lower funding levels are sensitive to the classification of unconfirmed restorations.
+
+Sections 2--5 present the data, statistical methodology, results, and discussion, respectively.
+
+# Data
+
+## Data Source and Observational Units
+
+The analysis uses the November 16, 2026, release of the Grant Witness NIH grant disruption dataset, containing 5,736 records and 36 variables [@ross2026]. The observational unit is a disrupted award record, representing either a primary award or an associated subaward.
+
+The dataset combines financial information, administrative characteristics, disruption dates, and restoration classifications. Alternative sources, including NIH RePORTER and USAspending.gov, provide federal award and financial information but do not necessarily provide equivalent consolidated disruption and restoration records.
+
+Because the dataset contains only disrupted awards, the analysis concerns restoration conditional on disruption rather than disruption risk among all NIH-funded awards.
+
+## Variable Definitions and Data Preparation
+
+The binary response variable is defined as
+
+$$
+Y_i=
+\begin{cases}
+1, & \text{if award record }i\text{ is restored},\\
+0, & \text{if award record }i\text{ remains disrupted}.
+\end{cases}
+$$
+
+Restored records include confirmed and unconfirmed reinstatements and unfreezings, while disrupted records include terminated and frozen awards.
+
+The principal explanatory variable is remaining federal funding before disruption,
+
+$$
+F_i=O_i-S_i,
+$$
+
+where $O_i$ and $S_i$ denote obligated funding and reported spending before disruption, respectively. This definition agrees with the reported remaining funding values to within a maximum numerical discrepancy of $1.16\times10^{-10}$ dollars.
+
+@tbl-variables summarizes the analytical variables.
+
+| Variable | Type | Definition |
+|:---------|:-----|:-----------|
+| Restoration status | Binary | Restored (1) or disrupted (0) |
+| Remaining funding | Continuous | Obligated funding minus spending before disruption, in US dollars |
+| NIH institute | Categorical | Administrative funding component |
+| Activity code | Categorical | Grant mechanism or funding activity |
+| Disruption date | Date | Recorded initial disruption date |
+| Follow-up duration | Continuous | Days from disruption to observation cutoff |
+| Disruption cohort | Categorical | Calendar period of disruption |
+| Award identifier | Identifier | Clustering and grouped validation identifier |
+
+: Principal analytical variables. {#tbl-variables}
+
+Fourteen records (0.24%) with missing funding values are excluded. The analytical sample contains 5,722 records representing 5,583 distinct award identifiers, with 4,596 restored (80.3%) and 1,126 disrupted (19.7%). Repeated award identifiers motivate cluster-robust inference and grouped cross-validation.
+
+Among the 26 institute categories and 93 activity codes, categories containing fewer than 20 observations or only one observed response outcome are combined into their respective Other categories to reduce estimation instability. This produces 23 institute groups and 35 activity-code groups. Sensitivity analysis evaluates frequency-only grouping, while cross-validation reconstructs grouping rules within each training fold.
+
+Disruption timing is represented by follow-up duration or categorical disruption cohort. March through July 2025 account for approximately 98.5% of observations and are retained as individual cohorts, with remaining periods combined into Other Months. Because follow-up duration is determined by disruption date and the common observation cutoff, the two temporal representations are evaluated separately.
+
+## Exploratory Data Analysis
+
+Remaining funding is strongly right-skewed, ranging from approximately negative \$145,868 to \$431.5 million, with a median of \$365,682 and an interquartile range of \$58,825--\$983,237.
+
+![Distribution of remaining funding, excluding the upper 1% for visualization only.](figures/funding_distribution_zoomed.pdf){#fig-funding-distribution width=75%}
+
+As shown in @fig-funding-distribution, substantial skewness persists after excluding the upper 1% for visualization. Predictor skewness does not violate logistic regression assumptions, but the wide funding range and presence of nonpositive values motivate evaluating an inverse hyperbolic sine transformation.
+
+![Observed restoration proportions across funding deciles.](figures/restoration_by_decile.pdf){#fig-restoration-decile width=75%}
+
+@fig-restoration-decile reveals a positive unadjusted association: approximately 35% of records in the lowest funding decile are restored, compared with more than 90% in the highest deciles. The relationship generally attenuates at higher funding levels. However, curvature on the probability scale does not necessarily imply nonlinearity on the log-odds scale.
+
+![Observed restoration proportions by disruption month.](figures/restoration_by_month.pdf){#fig-restoration-month width=75%}
+
+Restoration outcomes also vary considerably across disruption periods (@fig-restoration-month). Restoration proportions are 87.7% for April 2025, 48.8% for May, 45.7% for June, and 96.8% for July. This nonmonotonic pattern motivates evaluating categorical disruption cohorts alongside continuous follow-up duration.
+
+## Data Quality and Measurement Limitations
+
+Remaining funding is reconstructed from federal award and spending records, with additional assumptions required for certain award structures and supplemental funding arrangements [@scott2026]. Although the source variables explicitly refer to funding before disruption, their historical accuracy cannot be independently verified from the analytical CSV. Five negative funding balances are retained in the primary analysis and excluded in a sensitivity analysis.
+
+Restoration status is measured as of November 16, 2026. Consequently, awards disrupted at different times have unequal opportunities for restoration, and currently disrupted awards may subsequently be restored.
+
+Of the 4,596 restored records, 439 have unconfirmed restoration classifications, representing 7.7% of the analytical sample and 9.6% of restored records. Sensitivity analyses assess the consequences of excluding these observations or reclassifying them as disrupted.
+
+Additional limitations include potential selection bias from incomplete dataset coverage, missing financial values, and unmeasured award characteristics. These limitations restrict the analysis to statistical associations rather than causal effects.
+
+# Methods
+
+## Logistic Regression
+
+Let $Y_i \sim \operatorname{Bernoulli}(p_i)$ denote the restoration status of award record $i$, where $p_i=\Pr(Y_i=1\mid\mathbf{x}_i)$ is the conditional restoration probability given predictor vector $\mathbf{x}_i$. Logistic regression models this probability through the logit link,
+
+$$
+\log\left(\frac{p_i}{1-p_i}\right)
+=\beta_0+\mathbf{x}_i^\top\boldsymbol{\beta},
+$$
+
+where $\beta_0$ is the intercept and $\boldsymbol{\beta}$ is the vector of predictor coefficients. Under working independence, coefficients are estimated by maximizing the Bernoulli log-likelihood,
+
+$$
+\ell=\sum_{i=1}^{n}
+\left[Y_i\log(p_i)+(1-Y_i)\log(1-p_i)\right],
+$$
+
+where $n=5,722$.
+
+Logistic regression requires appropriate specification of the conditional mean, a full-rank design matrix, and absence of complete or quasi-complete separation for finite, identifiable maximum likelihood estimates. Unlike ordinary least squares, it does not require normally distributed errors or constant residual variance. Potential within-award dependence is addressed through cluster-robust inference.
+
+## Funding Transformation and Model Specification
+
+The inverse hyperbolic sine (IHS) transformation accommodates the wide funding range and nonpositive balances [@bellemare2020]:
+
+$$
+Z_i=\operatorname{asinh}\left(\frac{F_i}{c}\right)
+=\log\left[\frac{F_i}{c}
++\sqrt{1+\left(\frac{F_i}{c}\right)^2}\right],
+$$
+
+where $F_i$ is remaining funding in US dollars and $c=10,000$ is the primary scaling constant. The transformation is approximately linear near zero and logarithmic for sufficiently large positive values.
+
+To accommodate nonlinearity in the relationship between IHS-transformed funding and the log-odds of restoration, funding is modeled using a natural cubic spline [@hastie2009],
+
+$$
+f(Z_i)=\sum_{j=1}^{4}\theta_j B_j(Z_i),
+$$
+
+where $B_j$ denotes the $j$th spline basis function and $\theta_j$ its coefficient. Four degrees of freedom allow curvature while limiting complexity. Interior knots are placed at the quartiles of transformed funding, with boundary knots at its observed extremes.
+
+The primary adjusted model, M9, is
+
+$$
+\begin{aligned}
+\log\left(\frac{p_i}{1-p_i}\right)
+={}&\beta_0+f(Z_i)\\
+&+\sum_{k=1}^{5}\gamma_k C_{ik}\\
+&+\sum_{l=1}^{22}\delta_l I_{il}\\
+&+\sum_{m=1}^{34}\alpha_m A_{im},
+\end{aligned}
+$$
+
+where $C_{ik}$, $I_{il}$, and $A_{im}$ are indicator variables for disruption cohort, NIH institute group, and activity-code group, respectively, with corresponding coefficients $\gamma_k$, $\delta_l$, and $\alpha_m$.
+
+Reference categories are April 2025, the National Institute of General Medical Sciences, and activity code R01. The model contains 66 coefficients and assumes a common funding relationship on the log-odds scale across administrative and temporal categories.
+
+\newpage
+
+## Model Selection
+
+Candidate models progressively evaluate untransformed funding, linear IHS funding, spline IHS funding, alternative temporal representations, and administrative adjustment. A model excluding funding evaluates its contribution beyond the remaining covariates. The complete specifications are presented in @tbl-model-comparison.
+
+Untransformed funding is expressed in millions of dollars, follow-up duration in units of 100 days, and all spline terms use four degrees of freedom.
+
+Models are compared using the Akaike and Bayesian information criteria [@akaike1974; @schwarz1978],
+
+$$
+\mathrm{AIC}=-2\hat{\ell}+2q,
+\qquad
+\mathrm{BIC}=-2\hat{\ell}+q\log(n),
+$$
+
+where $\hat{\ell}$ is the maximized log-likelihood and $q$ is the number of estimated coefficients. Smaller values indicate a preferable balance between fit and complexity, with BIC imposing a stronger complexity penalty for this sample size.
+
+Nested models are additionally compared using the likelihood ratio statistic,
+
+$$
+D=2(\hat{\ell}_{\mathrm{full}}
+-\hat{\ell}_{\mathrm{reduced}}),
+$$
+
+which follows an asymptotic chi-squared distribution under standard regularity and independence conditions, with degrees of freedom equal to the difference in model dimensions.
+
+Information criteria are compared only across models fitted to identical observations and response definitions. Because records may be correlated within awards, information criteria and conventional likelihood ratio tests are treated as working-likelihood comparisons. Primary inference relies on cluster-robust Wald tests.
+
+## Cluster-Robust Inference
+
+Coefficient uncertainty is estimated using an award-level cluster-robust sandwich covariance estimator with HC1 adjustment [@zeileis2020].
+
+Let $\mathbf{x}_i$ now denote the complete design vector, including the intercept. The covariance estimator is
+
+$$
+\widehat{\mathbf{V}}_{\mathrm{CL}}
+=a\mathbf{H}^{-1}
+\left(\sum_{g=1}^{G}\mathbf{U}_g\mathbf{U}_g^\top\right)
+\mathbf{H}^{-1},
+$$
+
+where
+
+$$
+\mathbf{U}_g=\sum_{i\in g}
+\mathbf{x}_i(Y_i-\hat p_i)
+$$
+
+is the aggregated score contribution for award cluster $g$, $\mathbf{H}$ is the observed information matrix, $G=5,583$ is the number of clusters, and $a$ is the finite-sample correction.
+
+The estimator permits within-award dependence while assuming independence across award clusters. It adjusts coefficient uncertainty without altering fitted coefficients or probabilities.
+
+For the null hypothesis $H_0:\mathbf{R}\boldsymbol{\beta}=\mathbf{r}$, the cluster-robust Wald statistic is
+
+$$
+W=(\mathbf{R}\hat{\boldsymbol{\beta}}-\mathbf{r})^\top
+(\mathbf{R}\widehat{\mathbf{V}}_{\mathrm{CL}}\mathbf{R}^\top)^{-1}
+(\mathbf{R}\hat{\boldsymbol{\beta}}-\mathbf{r}),
+$$
+
+where $\boldsymbol{\beta}$ denotes the complete coefficient vector, $\mathbf{R}$ is a restriction matrix, and $\mathbf{r}$ contains the hypothesized coefficient combinations. Under appropriate asymptotic conditions, $W$ follows a chi-squared distribution with degrees of freedom equal to the number of independent restrictions.
+
+The overall funding association is evaluated through the four-degree-of-freedom test
+
+$$
+H_0:\theta_1=\theta_2=\theta_3=\theta_4=0.
+$$
+
+A separate three-degree-of-freedom Wald test evaluates whether the spline reduces to a linear function of IHS-transformed funding. All hypothesis tests use a significance level of $\alpha=0.05$.
+
+## Adjusted Probabilities and Odds Ratios
+
+Because individual spline coefficients lack straightforward substantive interpretations, the funding relationship is summarized using standardized probabilities and conditional odds ratios.
+
+For a specified funding amount $F$, marginal standardization assigns that amount to every observation while retaining its observed administrative and temporal covariates. The adjusted restoration probability is
+
+$$
+\hat P(F)=\frac{1}{n}\sum_{i=1}^{n}
+\operatorname{logit}^{-1}
+\left[\mathbf{x}_i(F)^\top\hat{\boldsymbol{\beta}}\right],
+$$
+
+where $\mathbf{x}_i(F)$ is the complete design vector evaluated at funding amount $F$. This averages fitted probabilities over the empirical covariate distribution rather than conditioning on a single reference award.
+
+Pointwise 95% confidence intervals are constructed using the delta method with the cluster-robust covariance matrix. Intervals are calculated on the logit scale and transformed back to the probability scale.
+
+Conditional odds ratios compare restoration odds at funding amounts $F_a$ and $F_b$, holding other covariates constant:
+
+$$
+\widehat{\mathrm{OR}}(F_a,F_b)
+=\exp\left[
+\hat f(\operatorname{asinh}(F_b/c))
+-\hat f(\operatorname{asinh}(F_a/c))
+\right].
+$$
+
+Let $\mathbf{h}=\mathbf{x}(F_b)-\mathbf{x}(F_a)$ denote the corresponding design-vector contrast. The 95% confidence interval is
+
+$$
+\exp\left[
+\mathbf{h}^\top\hat{\boldsymbol{\beta}}
+\pm1.96\sqrt{
+\mathbf{h}^\top\widehat{\mathbf{V}}_{\mathrm{CL}}\mathbf{h}}
+\right].
+$$
+
+Confidence intervals and individual contrast tests are unadjusted for multiple comparisons. Both standardized probabilities and conditional odds ratios describe associations rather than causal effects.
+
+## Model Diagnostics and Validation
+
+Numerical stability is assessed through convergence, coefficient estimability, standard errors, and fitted probability ranges. Pearson and deviance residuals, leverage, and Cook's distance identify poorly fitted or influential observations. Diagnostic thresholds are $|r_i|>2$ for Pearson residuals, $2q/n$ for leverage, and $4/n$ for Cook's distance. These are screening heuristics rather than automatic exclusion criteria.
+
+Discrimination is evaluated using the area under the receiver operating characteristic curve (AUC) [@robin2011]. Probability estimation is assessed using the Brier score and logarithmic loss,
+
+$$
+\mathrm{BS}=\frac{1}{n}\sum_{i=1}^{n}(Y_i-\hat p_i)^2,
+$$
+
+$$
+\mathrm{LogLoss}
+=-\frac{1}{n}\sum_{i=1}^{n}
+\left[Y_i\log(\hat p_i)
++(1-Y_i)\log(1-\hat p_i)\right].
+$$
+
+Higher AUC indicates better discrimination, while lower Brier score and logarithmic loss indicate better probabilistic predictions. Calibration is evaluated by comparing mean predicted probabilities with observed restoration proportions across ten predicted probability groups.
+
+Relative improvement in model fit over the intercept-only model is summarized using McFadden's pseudo-$R^2$,
+
+$$
+R^2_{\mathrm{McFadden}}
+=1-\frac{\hat{\ell}_{\mathrm{model}}}
+{\hat{\ell}_{\mathrm{null}}},
+$$
+
+where $\hat{\ell}_{\mathrm{model}}$ and $\hat{\ell}_{\mathrm{null}}$ are the maximized log-likelihoods of the fitted and intercept-only models.
+
+### Award-Grouped Cross-Validation
+
+Internal predictive performance is evaluated using five-fold cross-validation with random seed 42. The 5,583 distinct award identifiers are randomly partitioned into approximately equal groups, ensuring that records sharing an award identifier remain within the same fold.
+
+Models M7--M10 are independently refitted using four training folds and evaluated on the remaining fold, producing 20 fitted models. Administrative grouping rules and spline knots are reconstructed exclusively from training observations. Previously unseen administrative categories are assigned to their corresponding Other group, while the established IHS scaling constant and disruption cohort definitions remain fixed.
+
+Validation metrics are summarized using fold-level means and standard deviations and pooled out-of-fold predictions. Fold-level standard deviations describe performance variability rather than formal inferential uncertainty.
+
+Because the candidate specifications were initially developed using the complete dataset, this procedure evaluates established specifications rather than independently validating the entire model selection process.
+
+## Sensitivity Analysis
+
+Sensitivity analyses evaluate the dependence of the estimated funding relationship on modeling decisions, influential observations, and restoration classification.
+
+The primary model is refitted using alternative IHS scaling constants of \$1,000 and \$100,000, spline-based follow-up duration instead of disruption cohort, frequency-only administrative grouping with a minimum of 60 observations, and exclusion of negative funding balances.
+
+Award-level influence is approximated by summing observation-level Cook's distances within each award identifier. The model is refitted after excluding the ten clusters with the largest aggregated values.
+
+Restoration classification sensitivity is evaluated by excluding the 439 unconfirmed restorations or reclassifying them as disrupted while retaining the original administrative grouping rules. These alternatives are stress tests rather than corrections of the recorded outcomes.
+
+Robustness is assessed through numerical diagnostics, cluster-robust joint funding tests, and standardized probability curves evaluated over the original analytical sample's covariate distribution.
+
+For alternative specification $s$, probability differences from the primary model are summarized by
+
+$$
+\mathrm{MAD}_s
+=\frac{1}{J}\sum_{j=1}^{J}
+|\hat P_s(F_j)-\hat P_0(F_j)|,
+$$
+
+$$
+\mathrm{MaxAD}_s
+=\max_{1\leq j\leq J}
+|\hat P_s(F_j)-\hat P_0(F_j)|,
+$$
+
+where $F_j$ denotes an evaluated funding amount, $J$ is the number of evaluated amounts, and $\hat P_s$ and $\hat P_0$ denote alternative and primary standardized probabilities.
+
+Model specification and restoration classification sensitivity are evaluated over 200 grid points spanning the first to the 99th percentile of remaining funding on the IHS scale. These measures distinguish statistical significance from substantive agreement in estimated probabilities.
+
+## Statistical Software
+
+Analyses were conducted using R version 4.5.2 [@r2025]. Data preparation and visualization used dplyr and ggplot2 [@wickham2026; @wickham2016]. Logistic regression and spline construction used `glm()` and `splines::ns()`, cluster-robust inference used sandwich and lmtest [@zeileis2020; @zeileis2002], and ROC analysis used pROC [@robin2011].
+
+The analytical workflow was implemented in R Markdown using knitr [@xie2026], and the report was prepared using Quarto [@allaire2025]. Relative file paths facilitate reproducibility.
+
+
+
+# Results
+
+## Model Selection
+
+@tbl-model-comparison summarizes the candidate logistic regression specifications and their relative fit.
+
+| Model | Specification | Parameters | AIC | BIC | $R^2_M$ |
+|:------|:--------------|-----------:|----:|----:|--------:|
+| M0 | Intercept only | 1 | 5677 | 5684 | 0.000 |
+| M1 | Raw funding | 2 | 5414 | 5427 | 0.047 |
+| M2 | Linear IHS | 2 | 4712 | 4725 | 0.170 |
+| M3 | Spline IHS | 5 | 4677 | 4711 | 0.178 |
+| M4 | Linear IHS + follow-up | 3 | 4646 | 4666 | 0.182 |
+| M5 | Spline IHS + follow-up | 6 | 4614 | 4654 | 0.189 |
+| M6 | Spline IHS + spline follow-up | 9 | 4582 | 4642 | 0.196 |
+| M7 | Spline IHS + cohort | 10 | 4302 | 4368 | 0.246 |
+| M8 | Linear IHS + controls | 63 | 4004 | 4423 | 0.317 |
+| M9 | Spline IHS + controls | 66 | 3985 | 4424 | 0.321 |
+| M10 | Controls only | 62 | 4639 | 5052 | 0.204 |
+
+: Candidate model specifications and fit statistics. Controls include disruption cohort, institute, and activity code. $R^2_M$ denotes McFadden's pseudo-$R^2$. All models use the same 5,722 observations. {#tbl-model-comparison}
+
+The IHS transformation substantially improves model fit, reducing AIC by approximately 702 units relative to untransformed funding without introducing additional parameters. Introducing a natural cubic spline further reduces AIC by 34.7 units. A conventional likelihood ratio test comparing M2 and M3 provides preliminary evidence of nonlinearity ($\chi^2_3=40.67$, $p<0.001$).
+
+Among the temporal specifications, categorical disruption cohort provides the greatest improvement, reducing AIC by approximately 281 units relative to spline-based follow-up duration. This is consistent with the nonmonotonic temporal pattern identified in the exploratory analysis.
+
+Administrative adjustment further improves model fit, increasing McFadden's pseudo-$R^2$ from 0.246 in M7 to 0.321 in M9. Relative to M8, M9 reduces AIC by 19.1 units, while their BIC values differ by only 0.8 units. Excluding funding in M10 increases AIC by approximately 654 units relative to M9.
+
+Although AIC favors M9 among these candidates, BIC favors the more parsimonious M7. M9 is retained because the research objective is to characterize the nonlinear funding association after accounting for administrative and temporal characteristics.
+
+
+## Statistical Inference
+
+| Predictor group | Wald $\chi^2$ | df | $p$-value |
+|:----------------|--------------:|---:|:----------|
+| Remaining funding | 522 | 4 | $9.69\times10^{-112}$ |
+| Disruption cohort | 249 | 5 | $1.02\times10^{-51}$ |
+| NIH institute | 133 | 22 | $7.88\times10^{-18}$ |
+| Activity code | 219 | 34 | $7.54\times10^{-29}$ |
+
+: Award-level cluster-robust joint Wald tests for M9. {#tbl-wald-tests}
+
+As shown in @tbl-wald-tests, remaining funding is significantly associated with restoration after adjusting for administrative and temporal characteristics ($\chi^2_4=522$, $p<0.001$). All three categorical predictor groups are also statistically significant.
+
+A separate cluster-robust Wald test rejects linearity of the relationship between IHS-transformed funding and the log-odds of restoration ($\chi^2_3 = 24.2$, $p = 2.24 \times 10^{-5}$).
+
+For comparison, M8 estimates a linear IHS coefficient of 0.570 with a cluster-robust standard error of 0.0263, corresponding to an odds ratio of 1.77 (95% CI: 1.68--1.86) per unit increase in transformed funding. However, the significant nonlinearity test supports the more flexible spline specification.
+
+\Needspace{14\baselineskip}
+
+## Adjusted Restoration Probabilities
+
+| Remaining funding | Adjusted probability | 95% CI |
+|:------------------|---------------------:|:-------|
+| \$0 | 44.3% | 39.3%--49.4% |
+| \$10,000 | 57.3% | 53.8%--60.7% |
+| \$50,000 | 75.4% | 71.8%--78.8% |
+| \$100,000 | 81.9% | 79.7%--83.8% |
+| \$500,000 | 89.5% | 88.1%--90.8% |
+| \$1,000,000 | 90.6% | 89.3%--91.8% |
+| \$10,000,000 | 94.7% | 92.1%--96.5% |
+
+: Standardized restoration probabilities with pointwise 95% cluster-robust confidence intervals. {#tbl-adjusted-probabilities}
+
+![Adjusted restoration probability with pointwise 95% cluster-robust confidence intervals. Funding amounts are displayed on an IHS-transformed horizontal scale.](figures/adjusted_funding_dollar_curve.pdf){#fig-adjusted-funding width=85%}
+
+@tbl-adjusted-probabilities and @fig-adjusted-funding reveal a positive, nonlinear relationship. Increasing remaining funding from zero to \$100,000 corresponds to an estimated probability increase of 37.6 percentage points. In contrast, the increase from \$100,000 to \$1 million corresponds to 8.7 percentage points, followed by a further increase of 4.1 percentage points between \$1 million and \$10 million.
+
+The association is therefore more pronounced at lower funding levels and generally attenuates as funding increases. Estimates for negative funding balances are substantially less precise because observations in this range are sparse.
+
+These probability differences are descriptive contrasts between standardized estimates rather than formally tested differences or causal effects.
+
+\Needspace{12\baselineskip}
+
+## Conditional Odds Ratios
+
+| Funding contrast | Odds ratio | 95% CI | $p$-value |
+|:-----------------|-----------:|:-------|:----------|
+| \$0 to \$10,000 | 1.95 | 1.49--2.55 | $<0.001$ |
+| \$50,000 to \$100,000 | 1.61 | 1.42--1.83 | $<0.001$ |
+| \$250,000 to \$500,000 | 1.27 | 1.16--1.40 | $<0.001$ |
+| \$500,000 to \$1 million | 1.15 | 0.99--1.34 | 0.071 |
+| \$5 million to \$10 million | 1.29 | 1.01--1.65 | 0.038 |
+
+: Conditional restoration odds ratios for selected funding contrasts. Intervals and tests are unadjusted for multiple comparisons. {#tbl-funding-odds-ratios}
+
+Holding other covariates constant, an award record with \$10,000 in remaining funding has estimated restoration odds 1.95 times those of an otherwise comparable record with zero remaining funding.
+
+Doubling funding from \$50,000 to \$100,000 is associated with 61% higher restoration odds, compared with 27% higher odds when doubling funding from \$250,000 to \$500,000. The contrast between \$500,000 and \$1 million is not statistically significant at the 5% level.
+
+Although the association generally attenuates across lower-to-middle funding contrasts, the attenuation is not strictly monotonic. A constant odds ratio would therefore obscure meaningful variation in the funding relationship.
+
+## Model Adequacy and Validation
+
+### Numerical Stability and Influence
+
+M9 converges successfully with all 66 coefficients estimable and a maximum conventional coefficient standard error of 1.71. These diagnostics provide no obvious evidence of severe estimation instability, although they do not conclusively rule out separation.
+
+Diagnostic thresholds identify 266 observations with large Pearson residuals, 712 with elevated leverage, and 374 with elevated Cook's distance. Maximum leverage and Cook's distance are 0.437 and 0.0187, respectively. Deviance residuals exhibit the two-branch structure expected for binary responses.
+
+Excluding the ten award clusters with the largest aggregated Cook's distances leaves 5,712 observations. The funding association remains significant ($\chi^2_4=533$, $p<0.001$), while the standardized probability curve changes by an average of 0.58 percentage points and a maximum of 1.25 percentage points. The principal funding relationship is therefore not driven by these influential clusters.
+
+### Award-Grouped Cross-Validation
+
+All 20 cross-validation models converge successfully with no missing coefficients or award overlap between training and validation samples.
+
+| Model | In-sample AUC | Validation AUC | Validation Brier | Validation log loss |
+|:------|--------------:|---------------:|-----------------:|--------------------:|
+| M7 | 0.832 | 0.830 | 0.116 | 0.376 |
+| M8 | 0.875 | 0.865 | 0.111 | 0.351 |
+| M9 | 0.879 | 0.868 | 0.110 | 0.350 |
+| M10 | 0.819 | 0.803 | 0.130 | 0.407 |
+
+: In-sample and pooled out-of-fold performance under five-fold award-grouped cross-validation. {#tbl-validation-performance}
+
+M9 achieves the best observed validation performance across all three metrics. Its AUC decreases from 0.879 in-sample to 0.868 out-of-fold, while its Brier score increases from 0.106 to 0.110 and logarithmic loss from 0.337 to 0.350. This modest deterioration suggests limited overfitting under the internal validation procedure.
+
+Relative to M10, including funding increases validation AUC by 0.065 and reduces Brier score and logarithmic loss by approximately 15.4% and 14.0%, respectively. Funding therefore contributes predictive information beyond administrative and temporal characteristics.
+
+The predictive advantage of M9 over M8 is small and has not been formally tested. The principal justification for the spline remains its improved characterization of the nonlinear funding association.
+
+Across the five validation folds, M9 achieves a mean AUC of 0.867 (SD: 0.0077), Brier score of 0.110 (SD: 0.0033), and logarithmic loss of 0.350 (SD: 0.0101), indicating relatively consistent performance across folds.
+
+### Calibration
+
+![Out-of-fold calibration of M9 across ten predicted probability groups. The diagonal represents perfect calibration.](figures/cross_validation_calibration.pdf){#fig-cv-calibration width=65%}
+
+Despite good discrimination, @fig-cv-calibration reveals discrepancies at lower predicted probabilities. In the lowest probability decile, mean predicted and observed restoration probabilities are 25.5% and 33.9%, respectively, representing underprediction of 8.4 percentage points. Conversely, M9 overpredicts restoration by approximately 3.8--5.1 percentage points in deciles two through four.
+
+Absolute discrepancies are below 3 percentage points across the six upper deciles, with an observation-weighted mean absolute decile calibration error of approximately 2.9 percentage points overall. These findings indicate that M9 discriminates effectively but does not estimate probabilities uniformly accurately across the prediction range.
+
+## Sensitivity Analysis
+
+\Needspace{14\baselineskip}
+
+### Model Specification and Sample Restrictions
+
+| Specification | AIC | BIC | Wald $\chi^2$ | MAD (pp) | MaxAD (pp) |
+|:--------------|----:|----:|--------------:|---------:|-----------:|
+| Primary model | 3985 | 4424 | 522 | -- | -- |
+| IHS: \$1,000 | 3974 | 4413 | 541 | 0.59 | 3.37 |
+| IHS: \$100,000 | 3989 | 4428 | 489 | 1.38 | 4.30 |
+| Alternative temporal | 4141 | 4574 | 661 | 1.42 | 6.42 |
+| Frequency grouping | 4002 | 4288 | 538 | 0.57 | 1.04 |
+| Nonnegative funding | -- | -- | 558 | 0.52 | 1.91 |
+
+: Sensitivity model fit, cluster-robust funding tests, and absolute standardized probability differences relative to M9. MAD and MaxAD denote mean and maximum absolute differences in percentage points (pp). All Wald tests have four degrees of freedom and $p<0.001$. Information criteria are omitted for the nonnegative specification because its sample differs. {#tbl-specification-sensitivity}
+
+\newpage
+![Standardized funding--restoration relationships under alternative model specifications and sample restrictions.](figures/final_sensitivity_comparison.pdf){#fig-sensitivity-comparison width=85%}
+
+All sensitivity models converge successfully and retain a significant funding association. As shown in @tbl-specification-sensitivity and @fig-sensitivity-comparison, the estimated probability curves exhibit substantial agreement.
+
+Alternative temporal adjustment produces the largest deviation, with a mean absolute difference of 1.42 percentage points and a maximum difference of 6.42 percentage points. Frequency-only grouping and exclusion of negative funding balances produce considerably smaller changes.
+
+The \$1,000 IHS scale achieves the lowest AIC, while frequency-based grouping achieves the lowest BIC. M9 is retained for consistency with the primary modeling procedure and preservation of administrative detail, rather than uniform superiority across information criteria. Both preferred alternatives produce funding relationships closely resembling that of M9.
+
+### Restoration Classification Sensitivity
+
+| Specification | Observations | Restoration rate | Wald $\chi^2$ |
+|:--------------|-------------:|-----------------:|--------------:|
+| Primary model | 5722 | 80.3% | 522 |
+| Exclusion | 5283 | 78.7% | 695 |
+| Conservative | 5722 | 72.6% | 955 |
+
+: Sensitivity to unconfirmed restoration classifications. All cluster-robust Wald tests have four degrees of freedom and $p<0.001$. {#tbl-classification-sensitivity}
+
+![Standardized restoration probabilities under alternative classifications of unconfirmed restorations.](figures/restoration_classification_sensitivity.pdf){#fig-classification-sensitivity width=85%}
+
+Both alternative classification models converge successfully and retain a significant funding association. However, @fig-classification-sensitivity reveals substantially larger probability differences than those observed under alternative model specifications.
+
+At zero remaining funding, estimated restoration probabilities are 44.3% under the primary model, 19.8% after excluding unconfirmed restorations, and 14.9% under conservative reclassification. At \$100,000, the corresponding estimates are 81.9%, 77.6%, and 70.0%. At \$1 million, estimates converge to a narrower range of 88.2%--90.8%.
+
+Across the evaluated funding amounts, exclusion produces mean and maximum absolute probability differences of 6.13 and 24.4 percentage points, respectively. Conservative reclassification increases these differences to 11.50 and 31.9 percentage points.
+
+Restoration classification represents the largest source of sensitivity among the alternatives investigated. Although the positive association and broad nonlinear pattern persist, absolute restoration probabilities at lower funding levels depend substantially on the treatment of unconfirmed restorations. Neither alternative represents a verified correction or formal uncertainty bound.
+
+
+
+# Discussion
+
+## Principal Findings and Implications
+
+This study investigates the association between remaining federal funding and restoration among disrupted NIH award records. After adjusting for institute, activity code, and disruption cohort, remaining funding exhibits a statistically significant, positive, and nonlinear association with restoration status.
+
+Under the primary model, adjusted restoration probabilities increase from 44.3% at zero remaining funding to 81.9% at \$100,000 and 90.6% at \$1 million. The relationship generally attenuates at higher funding levels, indicating that differences in remaining funding are more strongly associated with restoration outcomes across the lower funding range. Modeling the log-odds of restoration as a linear function of IHS-transformed funding would inadequately characterize this relationship.
+
+Remaining funding also contributes predictive information beyond administrative and temporal characteristics. Including funding increases the pooled out-of-fold AUC from 0.803 to 0.868. Although the spline specification provides only a marginal predictive improvement over linear IHS funding, cluster-robust inference supports its use for characterizing the nonlinear association.
+
+The broad funding relationship remains consistent across alternative transformations, temporal adjustments, administrative grouping rules, and sample restrictions. However, restoration classification sensitivity reveals substantial uncertainty in absolute probability estimates at lower funding levels. At zero remaining funding, estimated restoration probabilities range from 14.9% to 44.3% across classification scenarios, compared with a narrower range of 88.2% to 90.8% at \$1 million.
+
+These findings suggest that remaining financial balances are informative for understanding differences in restoration outcomes among disrupted NIH awards. Larger remaining balances may reflect ongoing financial commitments or differences in project characteristics. However, the available data cannot establish whether financial considerations directly influence restoration decisions.
+
+## Limitations
+
+Several limitations qualify these findings.
+
+First, the observational design prevents causal interpretation. Although the analysis adjusts for administrative and temporal characteristics, unmeasured factors such as institutional resources, legal proceedings, research subject matter, and project duration may influence both remaining funding and restoration outcomes.
+
+Second, remaining funding is reconstructed from administrative financial records and may not precisely represent the financial balance at disruption. Measurement error in the principal explanatory variable may affect the estimated magnitude and functional form of the association.
+
+Third, uncertainty in restoration classification is consequential. Sensitivity analyses demonstrate that the positive funding association persists under alternative classifications, but absolute probability estimates at lower funding levels are substantially less robust. The reported confidence intervals quantify estimation uncertainty conditional on the recorded data and model specification; they do not incorporate uncertainty arising from potential outcome misclassification.
+
+Fourth, restoration status is observed at a common cutoff date. Awards that remain disrupted may subsequently be restored, and awards disrupted at different times have unequal opportunities for restoration. Although disruption cohort partially accounts for temporal differences, logistic regression does not explicitly model restoration timing or right censoring.
+
+Finally, model adequacy is not uniform across the prediction range. Out-of-fold calibration reveals discrepancies at lower predicted probabilities, despite good overall discrimination. Award-level clustering addresses dependence within award identifiers but does not account for potential dependence across awards associated with the same institution. Additionally, cross-validation evaluates previously developed model specifications using the same underlying dataset and therefore does not constitute independent external validation.
+
+The findings are consequently specific to the observed disrupted NIH award records and should not be generalized to all NIH-funded awards without further investigation.
+
+## Future Research
+
+Future research could extend this analysis through survival regression, using time to restoration as the response and treating awards that remain disrupted at the observation cutoff as right-censored. This would allow remaining funding to be evaluated in relation to restoration timing and the probability of restoration over time.
+
+Incorporating additional institutional, legal, and project-level characteristics could reduce residual confounding and provide greater insight into the mechanisms underlying restoration outcomes. Multilevel logistic regression could also account for institutional dependence and provide partial pooling across administrative categories.
+
+Improved verification of restoration classifications and historical financial balances would address the principal sources of measurement uncertainty. Independent validation using subsequent dataset releases or separately collected records would further assess the stability of the estimated relationship across observation periods.
+
+In conclusion, remaining federal funding is strongly associated with restoration among disrupted NIH award records, with the relationship generally attenuating at higher funding levels. Although the direction and broad nonlinear pattern of this association are robust across the investigated alternatives, uncertainty in restoration classification limits precise probability estimation, and the observational design precludes causal interpretation.
+
+
+\newpage
+
+# References {.unnumbered}
+
+::: {#refs}
+:::

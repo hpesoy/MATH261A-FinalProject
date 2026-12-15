@@ -1,0 +1,26 @@
+# R and RStudio files
+.RData
+.Rhistory
+.Rproj.user/
+.Ruserdata
+
+# Quarto and R Markdown temporary files
+.quarto/
+*_cache/
+*_files/
+*.utf8.md
+*.knit.md
+
+# LaTeX temporary files
+*.aux
+*.log
+*.out
+*.toc
+*.synctex.gz
+
+# Operating system files
+.DS_Store
+Thumbs.db
+
+# Backup files
+*_backup.Rmd

@@ -1,0 +1,3525 @@
+---
+title: "Federal Grant Funding and Restoration"
+author: "Yoseph Feleke"
+date: "`r Sys.Date()`"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    number_sections: true
+    code_folding: show
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  echo = TRUE,
+  warning = FALSE,
+  message = FALSE,
+  fig.width = 8,
+  fig.height = 5
+)
+
+library(tidyverse)
+
+figure_dir <- "../paper/figures"
+
+dir.create(figure_dir, recursive = TRUE, showWarnings = FALSE)
+
+save_figure <- function(name, plot = last_plot(),
+                        width = 7, height = 4.5) {
+  ggsave(
+    filename = paste0(name, ".pdf"),
+    plot = plot,
+    path = figure_dir,
+    width = width,
+    height = height,
+    units = "in",
+    device = "pdf"
+  )
+}
+```
+
+# Research Question
+
+How is the amount of federal funding associated with the likelihood of restoration among disrupted NIH grants?
+
+# Data Loading and Inspection
+
+```{r load-data}
+nih <- read_csv(
+  "../data/nih_disruptions.csv",
+  show_col_types = FALSE
+)
+
+dim(nih)
+names(nih)
+glimpse(nih)
+```
+
+# Data Cleaning and Preprocessing
+
+## Variable Selection
+
+```{r variable-selection}
+nih_subset <- nih %>%
+  select(
+    award_id = `Award ID`,
+    subaward_id = `Subaward ID`,
+    status = `Current Status`,
+    detailed_status = `Detailed Status`,
+    funds_obligated = `Funds Obligated Before Disruption`,
+    funds_spent = `Funds Spent Before Disruption`,
+    funds_remaining = `Funds Remaining Before Disruption`,
+    activity_code = `Activity Code`,
+    institute = Institute,
+    disruption_date = `Earliest Disruption`,
+    restoration_date = `Latest Restoration`,
+    project_start = `Project Start Date`,
+    project_end = `Project End Date (Original)`,
+    organization = `Grantee Organization`,
+    organization_type = `Grantee Organization Type`,
+    state = `Grantee State`
+  )
+
+dim(nih_subset)
+glimpse(nih_subset)
+```
+
+## Financial Variable Inspection
+
+```{r inspect-financial-variables}
+financial_vars <- c(
+  "funds_obligated",
+  "funds_spent",
+  "funds_remaining"
+)
+
+lapply(nih_subset[financial_vars], function(x) {
+  unique(x[is.na(suppressWarnings(as.numeric(x)))])
+})
+```
+
+## Response Variable Inspection
+
+```{r inspect-response}
+table(nih_subset$status, useNA = "ifany")
+
+round(
+  prop.table(table(nih_subset$status)) * 100,
+  2
+)
+
+table(nih_subset$detailed_status, useNA = "ifany")
+
+table(
+  nih_subset$status,
+  nih_subset$detailed_status
+)
+```
+
+## Missing Value Inspection
+
+```{r inspect-missing-values}
+missing_summary <- tibble(
+  variable = names(nih_subset),
+  missing_na = sapply(nih_subset, function(x) {
+    sum(is.na(x))
+  }),
+  missing_text = sapply(nih_subset, function(x) {
+    sum(trimws(as.character(x)) %in% c("N/A", ""))
+  })
+) %>%
+  mutate(
+    total_missing = missing_na + missing_text,
+    missing_pct = round(
+      100 * total_missing / nrow(nih_subset), 2
+    )
+  )
+
+missing_summary
+```
+
+## Data Type Conversion
+
+```{r data-type-conversion}
+nih_clean <- nih_subset %>%
+  mutate(
+    across(
+      all_of(financial_vars),
+      ~ as.numeric(na_if(.x, "N/A"))
+    ),
+    restoration_date = as.Date(
+      na_if(restoration_date, "N/A")
+    ),
+    across(
+      c(status, detailed_status, activity_code,
+        institute, organization_type, state),
+      as.factor
+    )
+  )
+
+glimpse(nih_clean)
+```
+
+## Response Variable Construction
+
+```{r construct-response}
+nih_clean <- nih_clean %>%
+  mutate(
+    restored = if_else(status == "Restored", 1L, 0L)
+  )
+
+table(nih_clean$restored)
+
+table(nih_clean$status, nih_clean$restored)
+```
+
+## Financial Variable Summary
+
+```{r financial-summary}
+summary(nih_clean[financial_vars])
+
+financial_summary <- nih_clean %>%
+  summarise(
+    across(
+      all_of(financial_vars),
+      list(
+        mean = ~ mean(.x, na.rm = TRUE),
+        median = ~ median(.x, na.rm = TRUE),
+        sd = ~ sd(.x, na.rm = TRUE),
+        min = ~ min(.x, na.rm = TRUE),
+        max = ~ max(.x, na.rm = TRUE),
+        missing = ~ sum(is.na(.x)),
+        zero = ~ sum(.x == 0, na.rm = TRUE),
+        negative = ~ sum(.x < 0, na.rm = TRUE)
+      )
+    )
+  ) %>%
+  pivot_longer(
+    everything(),
+    names_to = "statistic",
+    values_to = "value"
+  )
+
+print(financial_summary, n = Inf)
+```
+
+## Missingness by Restoration Status
+
+```{r missingness-by-status}
+nih_clean %>%
+  group_by(status) %>%
+  summarise(
+    n = n(),
+    missing_funding = sum(is.na(funds_remaining)),
+    missing_pct = 100 * missing_funding / n,
+    .groups = "drop"
+  )
+```
+
+## Observational Unit Verification
+
+```{r repeated-awards}
+cat("Total observations:",
+    nrow(nih_clean), "\n")
+
+cat("Unique Award IDs:",
+    n_distinct(nih_clean$award_id), "\n")
+
+cat("Unique award-subaward combinations:",
+    nrow(distinct(nih_clean, award_id, subaward_id)), "\n")
+
+award_counts <- nih_clean %>%
+  count(award_id, name = "n_records")
+
+table(award_counts$n_records)
+
+award_counts %>%
+  filter(n_records > 1) %>%
+  arrange(desc(n_records))
+```
+
+## Negative Funding Values
+
+```{r negative-funding}
+nih_clean %>%
+  filter(funds_remaining < 0) %>%
+  select(
+    award_id,
+    subaward_id,
+    status,
+    funds_obligated,
+    funds_spent,
+    funds_remaining
+  ) %>%
+  print(n = Inf, width = Inf)
+```
+
+## Analysis Dataset
+
+```{r analysis-dataset}
+nih_analysis <- nih_clean %>%
+  filter(!is.na(funds_remaining)) %>%
+  mutate(
+    funds_remaining_millions = funds_remaining / 1e6,
+    followup_days = as.numeric(
+      as.Date("2026-11-16") - disruption_date
+    )
+  )
+
+dim(nih_analysis)
+
+table(nih_analysis$restored)
+
+summary(nih_analysis$followup_days)
+```
+
+# Exploratory Data Analysis
+
+## Distribution of Remaining Funding
+
+```{r funding-distribution}
+ggplot(nih_analysis,
+       aes(x = funds_remaining_millions)) +
+  geom_histogram(
+    bins = 50,
+    fill = "steelblue",
+    color = "white"
+  ) +
+  labs(
+    title = "Distribution of Remaining Grant Funding",
+    x = "Remaining Funding (Millions of Dollars)",
+    y = "Frequency"
+  ) +
+  theme_minimal()
+
+save_figure("funding_distribution")
+```
+
+```{r funding-distribution-zoomed}
+upper_limit <- quantile(
+  nih_analysis$funds_remaining_millions,
+  0.99
+)
+
+ggplot(nih_analysis %>%
+         filter(funds_remaining_millions <= upper_limit),
+       aes(x = funds_remaining_millions)) +
+  geom_histogram(
+    bins = 50,
+    fill = "steelblue",
+    color = "white"
+  ) +
+  labs(
+    title = "Distribution of Remaining Grant Funding",
+    subtitle = "Excluding the upper 1% for visualization",
+    x = "Remaining Funding (Millions of Dollars)",
+    y = "Frequency"
+  ) +
+  theme_minimal()
+
+save_figure("funding_distribution_zoomed")
+```
+
+## Funding by Restoration Status
+
+```{r funding-by-status}
+nih_analysis %>%
+  group_by(status) %>%
+  summarise(
+    n = n(),
+    mean = mean(funds_remaining),
+    median = median(funds_remaining),
+    sd = sd(funds_remaining),
+    Q1 = quantile(funds_remaining, 0.25),
+    Q3 = quantile(funds_remaining, 0.75),
+    IQR = IQR(funds_remaining),
+    .groups = "drop"
+  ) %>%
+  print(width = Inf)
+
+```
+
+```{r funding-boxplots}
+ggplot(nih_analysis,
+       aes(x = status,
+           y = funds_remaining_millions,
+           fill = status)) +
+  geom_boxplot(outlier.alpha = 0.2) +
+  coord_cartesian(
+    ylim = c(
+      min(nih_analysis$funds_remaining_millions),
+      upper_limit
+    )
+  ) +
+  labs(
+    title = "Remaining Funding by Restoration Status",
+    x = "Grant Status",
+    y = "Remaining Funding (Millions of Dollars)"
+  ) +
+  theme_minimal() +
+  theme(legend.position = "none")
+
+save_figure("funding_by_status")
+```
+
+## Restoration Probability by Funding Level
+
+```{r restoration-by-funding}
+funding_groups <- nih_analysis %>%
+  mutate(
+    funding_decile = ntile(funds_remaining, 10)
+  ) %>%
+  group_by(funding_decile) %>%
+  summarise(
+    n = n(),
+    min_funding = min(funds_remaining),
+    max_funding = max(funds_remaining),
+    median_funding = median(funds_remaining),
+    restored_count = sum(restored),
+    restoration_rate = mean(restored),
+    .groups = "drop"
+  )
+
+print(funding_groups, n = Inf, width = Inf)
+```
+
+```{r restoration-by-funding-plot}
+ggplot(funding_groups,
+       aes(x = funding_decile,
+           y = restoration_rate)) +
+  geom_line(color = "steelblue") +
+  geom_point(size = 3, color = "steelblue") +
+  scale_x_continuous(breaks = 1:10) +
+  scale_y_continuous(
+    labels = scales::label_percent(),
+    limits = c(0, 1)
+  ) +
+  labs(
+    title = "Restoration Rate by Funding Decile",
+    x = "Remaining Funding Decile",
+    y = "Observed Restoration Rate"
+  ) +
+  theme_minimal()
+
+save_figure("restoration_by_decile")
+```
+
+## Funding Transformation
+
+```{r funding-transformation}
+nih_analysis <- nih_analysis %>%
+  mutate(
+    funds_remaining = if_else(
+      abs(funds_remaining) < 1e-6,
+      0,
+      funds_remaining
+    ),
+    funds_remaining_millions = funds_remaining / 1e6,
+    funds_ihs = asinh(funds_remaining / 10000)
+  )
+
+summary(nih_analysis$funds_ihs)
+
+dim(nih_analysis)
+```
+
+## Transformed Funding Distribution
+
+```{r transformed-funding-distribution}
+ggplot(nih_analysis, aes(x = funds_ihs)) +
+  geom_histogram(
+    bins = 50,
+    fill = "steelblue",
+    color = "white"
+  ) +
+  labs(
+    title = "Distribution of Transformed Remaining Funding",
+    x = "IHS-Transformed Funding",
+    y = "Frequency"
+  ) +
+  theme_minimal()
+
+save_figure("funding_ihs_distribution")
+```
+
+## Transformed Funding by Restoration Status
+
+```{r transformed-funding-by-status}
+ggplot(nih_analysis,
+       aes(x = status, y = funds_ihs, fill = status)) +
+  geom_boxplot(outlier.alpha = 0.3) +
+  labs(
+    title = "Transformed Funding by Restoration Status",
+    x = "Grant Status",
+    y = "IHS-Transformed Funding"
+  ) +
+  theme_minimal() +
+  theme(legend.position = "none")
+
+save_figure("funding_ihs_by_status")
+```
+
+## Linearity Assessment of Empirical Log-Odds
+
+```{r empirical-log-odds}
+funding_groups <- funding_groups %>%
+  mutate(
+    log_odds = log(
+      restoration_rate / (1 - restoration_rate)
+    ),
+    median_funding_millions = median_funding / 1e6,
+    median_funding_ihs = asinh(median_funding / 10000)
+  )
+
+funding_groups %>%
+  select(
+    funding_decile,
+    median_funding_millions,
+    median_funding_ihs,
+    log_odds
+  ) %>%
+  pivot_longer(
+    cols = c(median_funding_millions, median_funding_ihs),
+    names_to = "funding_scale",
+    values_to = "funding"
+  ) %>%
+  mutate(
+    funding_scale = recode(
+      funding_scale,
+      median_funding_millions = "Original Funding (Millions)",
+      median_funding_ihs = "IHS-Transformed Funding"
+    )
+  ) %>%
+  ggplot(aes(x = funding, y = log_odds)) +
+  geom_point(size = 3, color = "steelblue") +
+  geom_smooth(
+    method = "lm",
+    formula = y ~ x,
+    se = FALSE,
+    color = "red"
+  ) +
+  facet_wrap(~ funding_scale, scales = "free_x") +
+  labs(
+    title = "Empirical Log-Odds of Restoration",
+    x = "Median Remaining Funding",
+    y = "Log-Odds of Restoration"
+  ) +
+  theme_minimal()
+
+save_figure("empirical_log_odds", width = 9)
+```
+
+## Interpretation of Transformed Funding
+
+The inverse hyperbolic sine (IHS) transformation substantially reduces the right-skewness of remaining funding while accommodating zero and negative values. All 5,722 observations are retained.
+
+The transformed boxplots indicate that restored grants generally have greater remaining funding than disrupted grants, although considerable overlap remains between the two distributions.
+
+The empirical log-odds plot demonstrates improved approximate linearity following the IHS transformation. Some curvature remains at the lowest and highest funding levels, motivating a comparison between linear and nonlinear logistic regression specifications.
+
+# Logistic Regression Modeling
+
+## Model Specifications
+
+Let $Y_i \sim \text{Bernoulli}(p_i)$, where $p_i$ represents the probability of restoration for award record $i$.
+
+Four initial logistic regression models are considered:
+
+**M0: Null Model**
+
+$$
+\log\left(\frac{p_i}{1-p_i}\right)=\beta_0
+$$
+
+**M1: Original Funding Model**
+
+$$
+\log\left(\frac{p_i}{1-p_i}\right)
+=\beta_0+\beta_1\frac{X_i}{10^6}
+$$
+
+**M2: IHS-Transformed Funding Model**
+
+$$
+\log\left(\frac{p_i}{1-p_i}\right)
+=\beta_0+\beta_1\operatorname{asinh}
+\left(\frac{X_i}{10^4}\right)
+$$
+
+**M3: Natural Spline Model**
+
+$$
+\log\left(\frac{p_i}{1-p_i}\right)
+=\beta_0+\sum_{j=1}^{4}\beta_j B_j(X_i^*)
+$$
+
+The models are compared to determine an appropriate functional form for remaining funding before incorporating additional explanatory variables.
+
+## Fit Logistic Regression Models
+
+```{r fit-logistic-models}
+# M0: Null model
+model_0 <- glm(
+  restored ~ 1,
+  data = nih_analysis,
+  family = binomial(link = "logit")
+)
+
+# M1: Original funding
+model_1 <- glm(
+  restored ~ funds_remaining_millions,
+  data = nih_analysis,
+  family = binomial(link = "logit")
+)
+
+# M2: IHS-transformed funding
+model_2 <- glm(
+  restored ~ funds_ihs,
+  data = nih_analysis,
+  family = binomial(link = "logit")
+)
+
+# M3: Natural spline
+model_3 <- glm(
+  restored ~ splines::ns(funds_ihs, df = 4),
+  data = nih_analysis,
+  family = binomial(link = "logit")
+)
+```
+
+## Logistic Model Summaries
+
+```{r logistic-model-summaries}
+summary(model_0)
+summary(model_1)
+summary(model_2)
+summary(model_3)
+```
+
+## Logistic Model Comparison
+
+```{r logistic-model-comparison}
+models <- list(
+  M0 = model_0,
+  M1 = model_1,
+  M2 = model_2,
+  M3 = model_3
+)
+
+model_comparison <- tibble(
+  model = names(models),
+  parameters = sapply(models, function(m) {
+    length(coef(m))
+  }),
+  log_likelihood = sapply(models, function(m) {
+    as.numeric(logLik(m))
+  }),
+  residual_deviance = sapply(models, deviance),
+  AIC = sapply(models, AIC),
+  BIC = sapply(models, BIC),
+  McFadden_R2 = sapply(models, function(m) {
+    1 - as.numeric(logLik(m)) /
+      as.numeric(logLik(model_0))
+  })
+) %>%
+  mutate(
+    delta_AIC = AIC - min(AIC)
+  ) %>%
+  arrange(AIC)
+
+print(model_comparison, width = Inf)
+```
+
+## Likelihood Ratio Tests
+
+```{r likelihood-ratio-tests}
+# Original funding versus null model
+anova(model_0, model_1, test = "Chisq")
+
+# Transformed funding versus null model
+anova(model_0, model_2, test = "Chisq")
+
+# Natural spline versus null model
+anova(model_0, model_3, test = "Chisq")
+
+# Natural spline versus transformed linear model
+anova(model_2, model_3, test = "Chisq")
+```
+
+## Fitted Restoration Probabilities
+
+```{r fitted-restoration-probabilities}
+prediction_grid <- tibble(
+  funds_ihs = seq(
+    min(nih_analysis$funds_ihs),
+    max(nih_analysis$funds_ihs),
+    length.out = 1000
+  )
+) %>%
+  mutate(
+    funds_remaining = 10000 * sinh(funds_ihs),
+    funds_remaining_millions = funds_remaining / 1e6
+  )
+
+prediction_grid <- prediction_grid %>%
+  mutate(
+    M0 = predict(model_0, newdata = ., type = "response"),
+    M1 = predict(model_1, newdata = ., type = "response"),
+    M2 = predict(model_2, newdata = ., type = "response"),
+    M3 = predict(model_3, newdata = ., type = "response")
+  )
+
+prediction_long <- prediction_grid %>%
+  pivot_longer(
+    cols = M0:M3,
+    names_to = "model",
+    values_to = "probability"
+  )
+
+ggplot(prediction_long,
+       aes(x = funds_ihs,
+           y = probability,
+           color = model)) +
+  geom_line(linewidth = 1) +
+  geom_point(
+    data = funding_groups,
+    aes(
+      x = median_funding_ihs,
+      y = restoration_rate
+    ),
+    inherit.aes = FALSE,
+    size = 2.5,
+    color = "black"
+  ) +
+  coord_cartesian(
+    xlim = c(
+      0,
+      quantile(nih_analysis$funds_ihs, 0.99)
+    ),
+    ylim = c(0, 1)
+  ) +
+  scale_y_continuous(
+    labels = scales::label_percent()
+  ) +
+  labs(
+    title = "Fitted Restoration Probabilities",
+    subtitle = "Black points represent observed decile rates",
+    x = "IHS-Transformed Remaining Funding",
+    y = "Restoration Probability",
+    color = "Model"
+  ) +
+  theme_minimal() +
+  theme(legend.position = "bottom")
+
+save_figure("logistic_model_comparison", width = 8)
+```
+
+## NIH Institute Inspection
+
+```{r institute-inspection}
+institute_summary <- nih_analysis %>%
+  group_by(institute) %>%
+  summarise(
+    n = n(),
+    restored_count = sum(restored),
+    disrupted_count = sum(restored == 0),
+    restoration_rate = mean(restored),
+    .groups = "drop"
+  ) %>%
+  arrange(desc(n))
+
+cat("Number of institutes:",
+    n_distinct(nih_analysis$institute), "\n")
+
+print(institute_summary, n = Inf, width = Inf)
+```
+
+## Activity Code Inspection
+
+```{r activity-code-inspection}
+activity_summary <- nih_analysis %>%
+  group_by(activity_code) %>%
+  summarise(
+    n = n(),
+    restored_count = sum(restored),
+    disrupted_count = sum(restored == 0),
+    restoration_rate = mean(restored),
+    .groups = "drop"
+  ) %>%
+  arrange(desc(n))
+
+cat("Number of activity codes:",
+    n_distinct(nih_analysis$activity_code), "\n")
+
+print(activity_summary, n = Inf, width = Inf)
+```
+
+## Sparse Categorical Levels
+
+```{r sparse-categorical-levels}
+# Institutes with fewer than 20 observations
+# or no variation in restoration status
+institute_summary %>%
+  filter(
+    n < 20 |
+    restored_count == 0 |
+    disrupted_count == 0
+  ) %>%
+  print(n = Inf, width = Inf)
+
+# Activity codes with fewer than 20 observations
+# or no variation in restoration status
+activity_summary %>%
+  filter(
+    n < 20 |
+    restored_count == 0 |
+    disrupted_count == 0
+  ) %>%
+  print(n = Inf, width = Inf)
+```
+
+## Follow-Up Duration by Restoration Status
+
+```{r followup-summary}
+nih_analysis %>%
+  group_by(status) %>%
+  summarise(
+    n = n(),
+    mean_days = mean(followup_days),
+    median_days = median(followup_days),
+    sd_days = sd(followup_days),
+    min_days = min(followup_days),
+    max_days = max(followup_days),
+    .groups = "drop"
+  ) %>%
+  print(width = Inf)
+```
+
+## Distribution of Follow-Up Duration
+
+```{r followup-distribution}
+ggplot(nih_analysis,
+       aes(x = followup_days, fill = status)) +
+  geom_histogram(
+    bins = 40,
+    position = "identity",
+    alpha = 0.6,
+    color = "white"
+  ) +
+  labs(
+    title = "Follow-Up Duration by Restoration Status",
+    x = "Days Since Initial Disruption",
+    y = "Frequency",
+    fill = "Grant Status"
+  ) +
+  theme_minimal()
+
+save_figure("followup_distribution")
+```
+
+## Restoration Rate by Disruption Month
+
+```{r restoration-by-month}
+monthly_summary <- nih_analysis %>%
+  mutate(
+    disruption_month = lubridate::floor_date(
+      disruption_date, unit = "month"
+    )
+  ) %>%
+  group_by(disruption_month) %>%
+  summarise(
+    n = n(),
+    restored_count = sum(restored),
+    restoration_rate = mean(restored),
+    .groups = "drop"
+  )
+
+print(monthly_summary, n = Inf, width = Inf)
+
+ggplot(monthly_summary,
+       aes(x = disruption_month,
+           y = restoration_rate)) +
+  geom_line(color = "steelblue") +
+  geom_point(aes(size = n), color = "steelblue") +
+  scale_y_continuous(
+    labels = scales::label_percent(),
+    limits = c(0, 1)
+  ) +
+  scale_x_date(
+    date_breaks = "2 months",
+    date_labels = "%b %Y"
+  ) +
+  labs(
+    title = "Restoration Rate by Disruption Month",
+    x = "Initial Disruption Month",
+    y = "Observed Restoration Rate",
+    size = "Number of Grants"
+  ) +
+  theme_minimal() +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1)
+  )
+
+save_figure("restoration_by_month", width = 9)
+```
+
+## Restoration Rate by Disruption Month
+
+```{r restoration-by-month-plot}
+monthly_summary <- nih_analysis %>%
+  mutate(
+    disruption_month = lubridate::floor_date(
+      disruption_date, unit = "month"
+    )
+  ) %>%
+  group_by(disruption_month) %>%
+  summarise(
+    n = n(),
+    restored_count = sum(restored),
+    restoration_rate = mean(restored),
+    .groups = "drop"
+  )
+
+print(monthly_summary, n = Inf, width = Inf)
+
+ggplot(monthly_summary,
+       aes(x = disruption_month,
+           y = restoration_rate)) +
+  geom_line(color = "steelblue") +
+  geom_point(aes(size = n), color = "steelblue") +
+  scale_y_continuous(
+    labels = scales::label_percent(),
+    limits = c(0, 1)
+  ) +
+  scale_x_date(
+    date_breaks = "2 months",
+    date_labels = "%b %Y"
+  ) +
+  labs(
+    title = "Restoration Rate by Disruption Month",
+    x = "Initial Disruption Month",
+    y = "Observed Restoration Rate",
+    size = "Number of Grants"
+  ) +
+  theme_minimal() +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1)
+  )
+
+save_figure("restoration_by_month", width = 9)
+```
+
+## Consolidation of Sparse Institute Levels
+
+```{r consolidate-institutes}
+sparse_institutes <- institute_summary %>%
+  filter(
+    n < 20 |
+    restored_count == 0 |
+    disrupted_count == 0
+  ) %>%
+  pull(institute) %>%
+  as.character()
+
+nih_analysis <- nih_analysis %>%
+  mutate(
+    institute_group = if_else(
+      as.character(institute) %in% sparse_institutes,
+      "Other Institutes",
+      as.character(institute)
+    ),
+    institute_group = factor(institute_group),
+    institute_group = relevel(
+      institute_group,
+      ref = "National Institute of General Medical Sciences"
+    )
+  )
+
+cat("Original institute levels:",
+    n_distinct(nih_analysis$institute), "\n")
+
+cat("Consolidated institute levels:",
+    nlevels(nih_analysis$institute_group), "\n")
+
+nih_analysis %>%
+  group_by(institute_group) %>%
+  summarise(
+    n = n(),
+    restored_count = sum(restored),
+    disrupted_count = sum(restored == 0),
+    restoration_rate = mean(restored),
+    .groups = "drop"
+  ) %>%
+  arrange(desc(n)) %>%
+  print(n = Inf, width = Inf)
+```
+
+## Consolidation of Sparse Activity Codes
+
+```{r consolidate-activity-codes}
+sparse_activity_codes <- activity_summary %>%
+  filter(
+    n < 20 |
+    restored_count == 0 |
+    disrupted_count == 0
+  ) %>%
+  pull(activity_code) %>%
+  as.character()
+
+nih_analysis <- nih_analysis %>%
+  mutate(
+    activity_group = if_else(
+      as.character(activity_code) %in% sparse_activity_codes,
+      "Other Activity Codes",
+      as.character(activity_code)
+    ),
+    activity_group = factor(activity_group),
+    activity_group = relevel(
+      activity_group,
+      ref = "R01"
+    )
+  )
+
+cat("Original activity code levels:",
+    n_distinct(nih_analysis$activity_code), "\n")
+
+cat("Consolidated activity code levels:",
+    nlevels(nih_analysis$activity_group), "\n")
+
+nih_analysis %>%
+  group_by(activity_group) %>%
+  summarise(
+    n = n(),
+    restored_count = sum(restored),
+    disrupted_count = sum(restored == 0),
+    restoration_rate = mean(restored),
+    .groups = "drop"
+  ) %>%
+  arrange(desc(n)) %>%
+  print(n = Inf, width = Inf)
+```
+
+## Construction of Temporal Predictors
+
+```{r temporal-predictors}
+nih_analysis <- nih_analysis %>%
+  mutate(
+    followup_100 = followup_days / 100,
+
+    disruption_month = format(
+      disruption_date, "%Y-%m"
+    ),
+
+    disruption_cohort = case_when(
+      disruption_month == "2025-03" ~ "March 2025",
+      disruption_month == "2025-04" ~ "April 2025",
+      disruption_month == "2025-05" ~ "May 2025",
+      disruption_month == "2025-06" ~ "June 2025",
+      disruption_month == "2025-07" ~ "July 2025",
+      TRUE ~ "Other Months"
+    ),
+
+    disruption_cohort = factor(
+      disruption_cohort,
+      levels = c(
+        "April 2025",
+        "March 2025",
+        "May 2025",
+        "June 2025",
+        "July 2025",
+        "Other Months"
+      )
+    )
+  )
+
+nih_analysis %>%
+  group_by(disruption_cohort) %>%
+  summarise(
+    n = n(),
+    restored_count = sum(restored),
+    disrupted_count = sum(restored == 0),
+    restoration_rate = mean(restored),
+    .groups = "drop"
+  ) %>%
+  print(n = Inf, width = Inf)
+
+summary(nih_analysis$followup_100)
+```
+
+## Verification of Consolidated Predictors
+
+```{r verify-consolidated-predictors}
+categorical_variables <- c(
+  "institute_group",
+  "activity_group",
+  "disruption_cohort"
+)
+
+for (variable in categorical_variables) {
+
+  cat("\nVariable:", variable, "\n")
+
+  contingency_table <- table(
+    nih_analysis[[variable]],
+    nih_analysis$restored
+  )
+
+  separated_levels <- rownames(contingency_table)[
+    apply(contingency_table == 0, 1, any)
+  ]
+
+  cat("Number of levels:",
+      nrow(contingency_table), "\n")
+
+  cat("Minimum category size:",
+      min(rowSums(contingency_table)), "\n")
+
+  cat("Levels with separation:",
+      length(separated_levels), "\n")
+
+  print(separated_levels)
+}
+```
+
+## Restoration Rate by Disruption Cohort
+
+```{r restoration-by-cohort}
+cohort_summary <- nih_analysis %>%
+  group_by(disruption_cohort) %>%
+  summarise(
+    n = n(),
+    restoration_rate = mean(restored),
+    .groups = "drop"
+  ) %>%
+  mutate(
+    disruption_cohort = factor(
+      disruption_cohort,
+      levels = c(
+        "March 2025",
+        "April 2025",
+        "May 2025",
+        "June 2025",
+        "July 2025",
+        "Other Months"
+      )
+    )
+  )
+
+ggplot(cohort_summary,
+       aes(x = disruption_cohort,
+           y = restoration_rate)) +
+  geom_col(fill = "steelblue", width = 0.7) +
+  geom_text(
+    aes(label = paste0(
+      round(restoration_rate * 100, 1),
+      "%\nn = ", n
+    )),
+    vjust = -0.4,
+    size = 3.5
+  ) +
+  scale_y_continuous(
+    labels = scales::label_percent(),
+    limits = c(0, 1.15),
+    breaks = seq(0, 1, 0.25)
+  ) +
+  labs(
+    title = "Restoration Rate by Disruption Cohort",
+    x = "Disruption Cohort",
+    y = "Observed Restoration Rate"
+  ) +
+  theme_minimal() +
+  theme(
+    axis.text.x = element_text(
+      angle = 30, hjust = 1
+    )
+  )
+
+save_figure("restoration_by_cohort", width = 8)
+```
+
+## Modeling Dataset Verification
+
+```{r modeling-dataset-verification}
+model_variables <- c(
+  "award_id",
+  "restored",
+  "funds_remaining",
+  "funds_remaining_millions",
+  "funds_ihs",
+  "followup_100",
+  "institute_group",
+  "activity_group",
+  "disruption_cohort"
+)
+
+nih_model <- nih_analysis %>%
+  select(all_of(model_variables))
+
+dim(nih_model)
+
+glimpse(nih_model)
+
+colSums(is.na(nih_model))
+
+cat("Complete observations:",
+    sum(complete.cases(nih_model)), "\n")
+
+cat("Distinct Award IDs:",
+    n_distinct(nih_model$award_id), "\n")
+
+cat("Repeated Award IDs beyond first occurrence:",
+    sum(duplicated(nih_model$award_id)), "\n")
+
+table(nih_model$restored)
+```
+
+## Models with Linear Temporal Adjustment
+
+## Baseline Model Initialization
+
+```{r baseline-model-initialization}
+M0 <- glm(
+  restored ~ 1,
+  family = binomial(link = "logit"),
+  data = nih_model
+)
+
+M1 <- glm(
+  restored ~ funds_remaining_millions,
+  family = binomial(link = "logit"),
+  data = nih_model
+)
+
+M2 <- glm(
+  restored ~ funds_ihs,
+  family = binomial(link = "logit"),
+  data = nih_model
+)
+
+M3 <- glm(
+  restored ~ splines::ns(funds_ihs, df = 4),
+  family = binomial(link = "logit"),
+  data = nih_model
+)
+
+AIC(M0, M1, M2, M3)
+```
+
+```{r linear-temporal-models}
+M4 <- glm(
+  restored ~ funds_ihs + followup_100,
+  family = binomial(link = "logit"),
+  data = nih_model
+)
+
+M5 <- glm(
+  restored ~ splines::ns(funds_ihs, df = 4) +
+    followup_100,
+  family = binomial(link = "logit"),
+  data = nih_model
+)
+
+summary(M4)
+summary(M5)
+```
+
+## Model with Nonlinear Temporal Adjustment
+
+```{r nonlinear-temporal-model}
+M6 <- glm(
+  restored ~ splines::ns(funds_ihs, df = 4) +
+    splines::ns(followup_100, df = 4),
+  family = binomial(link = "logit"),
+  data = nih_model
+)
+
+summary(M6)
+```
+
+## Model with Categorical Temporal Adjustment
+
+```{r categorical-temporal-model}
+M7 <- glm(
+  restored ~ splines::ns(funds_ihs, df = 4) +
+    disruption_cohort,
+  family = binomial(link = "logit"),
+  data = nih_model
+)
+
+summary(M7)
+```
+
+
+## Comparison of Temporal Specifications
+
+```{r temporal-model-comparison}
+temporal_models <- list(
+  M3 = M3,
+  M4 = M4,
+  M5 = M5,
+  M6 = M6,
+  M7 = M7
+)
+
+# Verify model object classes
+stopifnot(all(sapply(temporal_models, inherits, "glm")))
+
+temporal_comparison <- tibble(
+  model = names(temporal_models),
+  parameters = sapply(temporal_models, function(m) {
+    attr(logLik(m), "df")
+  }),
+  log_likelihood = sapply(temporal_models, function(m) {
+    as.numeric(logLik(m))
+  }),
+  residual_deviance = sapply(temporal_models, deviance),
+  AIC = sapply(temporal_models, AIC),
+  BIC = sapply(temporal_models, BIC),
+  McFadden_R2 = sapply(temporal_models, function(m) {
+    1 - deviance(m) / m$null.deviance
+  })
+) %>%
+  arrange(AIC) %>%
+  mutate(
+    delta_AIC = AIC - min(AIC)
+  )
+
+print(temporal_comparison, width = Inf)
+```
+
+## Likelihood Ratio Tests for Temporal Adjustment
+
+```{r temporal-likelihood-ratio-tests}
+# Contribution of linear follow-up duration
+anova(M3, M5, test = "Chisq")
+
+# Contribution of nonlinear follow-up duration
+anova(M3, M6, test = "Chisq")
+
+# Nonlinear versus linear follow-up duration
+anova(M5, M6, test = "Chisq")
+
+# Contribution of categorical disruption cohort
+anova(M3, M7, test = "Chisq")
+
+# Nonlinear versus linear funding after adjustment
+anova(M4, M5, test = "Chisq")
+```
+
+## Visualization of Temporal Model Comparison
+
+```{r temporal-model-comparison-plot}
+ggplot(
+  temporal_comparison,
+  aes(
+    x = reorder(model, -delta_AIC),
+    y = delta_AIC
+  )
+) +
+  geom_col(fill = "steelblue", width = 0.65) +
+  geom_text(
+    aes(label = round(delta_AIC, 1)),
+    vjust = -0.5,
+    size = 3.5
+  ) +
+  scale_y_continuous(
+    expand = expansion(mult = c(0, 0.12))
+  ) +
+  labs(
+    title = "Comparison of Temporal Model Specifications",
+    subtitle = "Lower AIC indicates a preferred model",
+    x = "Model",
+    y = expression(Delta * AIC)
+  ) +
+  theme_minimal()
+
+save_figure(
+  "temporal_model_comparison",
+  width = 8
+)
+```
+
+
+## Temporal Model Convergence Verification
+
+```{r temporal-model-convergence}
+temporal_diagnostics <- tibble(
+  model = names(temporal_models),
+  converged = sapply(temporal_models, function(m) {
+    m$converged
+  }),
+  iterations = sapply(temporal_models, function(m) {
+    m$iter
+  }),
+  observations = sapply(temporal_models, nobs),
+  missing_coefficients = sapply(temporal_models, function(m) {
+    sum(is.na(coef(m)))
+  }),
+  max_abs_coefficient = sapply(temporal_models, function(m) {
+    max(abs(coef(m)), na.rm = TRUE)
+  }),
+  max_standard_error = sapply(temporal_models, function(m) {
+    max(sqrt(diag(vcov(m))), na.rm = TRUE)
+  }),
+  min_fitted_probability = sapply(temporal_models, function(m) {
+    min(fitted(m))
+  }),
+  max_fitted_probability = sapply(temporal_models, function(m) {
+    max(fitted(m))
+  })
+)
+
+print(temporal_diagnostics, width = Inf)
+```
+
+## Fully Adjusted Logistic Regression Models
+
+```{r fully-adjusted-models}
+M8 <- glm(
+  restored ~ funds_ihs +
+    disruption_cohort +
+    institute_group +
+    activity_group,
+  family = binomial(link = "logit"),
+  data = nih_model
+)
+
+M9 <- glm(
+  restored ~ splines::ns(funds_ihs, df = 4) +
+    disruption_cohort +
+    institute_group +
+    activity_group,
+  family = binomial(link = "logit"),
+  data = nih_model
+)
+
+M10 <- glm(
+  restored ~ disruption_cohort +
+    institute_group +
+    activity_group,
+  family = binomial(link = "logit"),
+  data = nih_model
+)
+
+summary(M8)
+summary(M9)
+summary(M10)
+```
+
+## Fully Adjusted Model Comparison
+
+```{r adjusted-model-comparison}
+adjusted_models <- list(
+  M2 = M2,
+  M3 = M3,
+  M7 = M7,
+  M8 = M8,
+  M9 = M9,
+  M10 = M10
+)
+
+adjusted_comparison <- tibble(
+  model = names(adjusted_models),
+  parameters = sapply(adjusted_models, function(m) {
+    attr(logLik(m), "df")
+  }),
+  log_likelihood = sapply(adjusted_models, function(m) {
+    as.numeric(logLik(m))
+  }),
+  residual_deviance = sapply(adjusted_models, deviance),
+  AIC = sapply(adjusted_models, AIC),
+  BIC = sapply(adjusted_models, BIC),
+  McFadden_R2 = sapply(adjusted_models, function(m) {
+    1 - deviance(m) / m$null.deviance
+  })
+) %>%
+  arrange(AIC) %>%
+  mutate(
+    delta_AIC = AIC - min(AIC),
+    delta_BIC = BIC - min(BIC)
+  )
+
+print(adjusted_comparison, width = Inf)
+```
+
+## Fully Adjusted Likelihood Ratio Tests
+
+```{r adjusted-likelihood-ratio-tests}
+# Contribution of linear funding
+anova(M10, M8, test = "Chisq")
+
+# Overall contribution of nonlinear funding
+anova(M10, M9, test = "Chisq")
+
+# Nonlinear versus linear funding
+anova(M8, M9, test = "Chisq")
+
+# Contribution of institutional controls
+anova(M7, M9, test = "Chisq")
+```
+
+## Adjusted Model Comparison Visualization
+
+```{r adjusted-model-comparison-plot}
+ggplot(
+  adjusted_comparison,
+  aes(
+    x = reorder(model, -delta_AIC),
+    y = delta_AIC
+  )
+) +
+  geom_col(fill = "steelblue", width = 0.65) +
+  geom_text(
+    aes(label = round(delta_AIC, 1)),
+    vjust = -0.5,
+    size = 3.5
+  ) +
+  scale_y_continuous(
+    expand = expansion(mult = c(0, 0.12))
+  ) +
+  labs(
+    title = "Comparison of Adjusted Logistic Models",
+    subtitle = "Lower AIC indicates a preferred model",
+    x = "Model",
+    y = expression(Delta * AIC)
+  ) +
+  theme_minimal()
+
+save_figure(
+  "adjusted_model_comparison",
+  width = 8
+)
+```
+
+## Fully Adjusted Model Convergence
+
+```{r adjusted-model-convergence}
+full_models <- list(
+  M8 = M8,
+  M9 = M9,
+  M10 = M10
+)
+
+adjusted_diagnostics <- tibble(
+  model = names(full_models),
+  converged = sapply(full_models, function(m) {
+    m$converged
+  }),
+  iterations = sapply(full_models, function(m) {
+    m$iter
+  }),
+  observations = sapply(full_models, nobs),
+  missing_coefficients = sapply(full_models, function(m) {
+    sum(is.na(coef(m)))
+  }),
+  max_abs_coefficient = sapply(full_models, function(m) {
+    max(abs(coef(m)), na.rm = TRUE)
+  }),
+  max_standard_error = sapply(full_models, function(m) {
+    max(sqrt(diag(vcov(m))), na.rm = TRUE)
+  }),
+  min_fitted_probability = sapply(full_models, function(m) {
+    min(fitted(m))
+  }),
+  max_fitted_probability = sapply(full_models, function(m) {
+    max(fitted(m))
+  })
+)
+
+print(adjusted_diagnostics, width = Inf)
+```
+## Cluster-Robust Inference Setup
+
+```{r robust-inference-setup}
+library(sandwich)
+library(lmtest)
+library(car)
+
+stopifnot(
+  nobs(M8) == nrow(nih_model),
+  nobs(M9) == nrow(nih_model),
+  nobs(M10) == nrow(nih_model)
+)
+
+V8 <- sandwich::vcovCL(
+  M8,
+  cluster = nih_model$award_id,
+  type = "HC1"
+)
+
+V9 <- sandwich::vcovCL(
+  M9,
+  cluster = nih_model$award_id,
+  type = "HC1"
+)
+
+V10 <- sandwich::vcovCL(
+  M10,
+  cluster = nih_model$award_id,
+  type = "HC1"
+)
+```
+
+## Conventional versus Cluster-Robust Inference
+
+```{r robust-funding-comparison}
+funding_comparison <- tibble(
+  method = c("Conventional", "Cluster-Robust"),
+  estimate = rep(coef(M8)["funds_ihs"], 2),
+  standard_error = c(
+    sqrt(vcov(M8)["funds_ihs", "funds_ihs"]),
+    sqrt(V8["funds_ihs", "funds_ihs"])
+  )
+) %>%
+  mutate(
+    z = estimate / standard_error,
+    p_value = 2 * pnorm(-abs(z)),
+    odds_ratio = exp(estimate),
+    lower_CI = exp(estimate - 1.96 * standard_error),
+    upper_CI = exp(estimate + 1.96 * standard_error)
+  )
+
+print(funding_comparison, width = Inf)
+```
+## Cluster-Robust Joint Funding Test
+
+```{r robust-joint-funding-test}
+funding_indices <- grep(
+  "funds_ihs",
+  names(coef(M9)),
+  fixed = TRUE
+)
+
+stopifnot(length(funding_indices) == 4)
+
+beta_f <- coef(M9)[funding_indices]
+
+V_f <- V9[
+  funding_indices,
+  funding_indices
+]
+
+wald_statistic <- as.numeric(
+  t(beta_f) %*% solve(V_f, beta_f)
+)
+
+wald_df <- length(beta_f)
+
+wald_p_value <- pchisq(
+  wald_statistic,
+  df = wald_df,
+  lower.tail = FALSE
+)
+
+robust_funding_test <- tibble(
+  statistic = wald_statistic,
+  df = wald_df,
+  p_value = wald_p_value
+)
+
+print(robust_funding_test, width = Inf)
+```
+## Cluster-Robust Joint Control Tests
+
+```{r robust-joint-control-tests}
+joint_wald_test <- function(model, V, term) {
+
+  indices <- grep(
+    term,
+    names(coef(model)),
+    fixed = TRUE
+  )
+
+  b <- coef(model)[indices]
+  V_sub <- V[indices, indices, drop = FALSE]
+
+  W <- as.numeric(
+    t(b) %*% solve(V_sub, b)
+  )
+
+  tibble(
+    predictor = term,
+    statistic = W,
+    df = length(indices),
+    p_value = pchisq(
+      W,
+      df = length(indices),
+      lower.tail = FALSE
+    )
+  )
+}
+
+robust_joint_tests <- bind_rows(
+  joint_wald_test(M9, V9, "funds_ihs"),
+  joint_wald_test(M9, V9, "disruption_cohort"),
+  joint_wald_test(M9, V9, "institute_group"),
+  joint_wald_test(M9, V9, "activity_group")
+)
+
+print(robust_joint_tests, width = Inf)
+```
+## Cluster-Robust Coefficient Estimates
+
+```{r robust-coefficient-estimates}
+robust_coefficients <- tibble(
+  term = names(coef(M9)),
+  estimate = coef(M9),
+  standard_error = sqrt(diag(V9))
+) %>%
+  mutate(
+    z = estimate / standard_error,
+    p_value = 2 * pnorm(-abs(z)),
+    lower_CI = estimate - 1.96 * standard_error,
+    upper_CI = estimate + 1.96 * standard_error
+  )
+
+print(
+  robust_coefficients %>%
+    filter(grepl("funds_ihs", term)),
+  width = Inf
+)
+```
+
+## Cluster-Robust Funding Nonlinearity Test
+
+```{r robust-nonlinearity-test}
+# Extract the original funding spline basis
+B <- model.matrix(M9)[, funding_indices, drop = FALSE]
+
+# Remove the intercept and linear funding components
+X_linear <- cbind(1, nih_model$funds_ihs)
+
+B_residual <- qr.resid(qr(X_linear), B)
+
+# Extract three independent nonlinear components
+B_svd <- svd(B_residual)
+
+stopifnot(
+  sum(B_svd$d > max(B_svd$d) * 1e-8) == 3
+)
+
+nih_nonlinear <- nih_model %>%
+  mutate(
+    nonlinear_1 = B_svd$u[, 1],
+    nonlinear_2 = B_svd$u[, 2],
+    nonlinear_3 = B_svd$u[, 3]
+  )
+
+# Equivalent reparameterization of M9
+M9_reparam <- glm(
+  restored ~ funds_ihs +
+    nonlinear_1 +
+    nonlinear_2 +
+    nonlinear_3 +
+    disruption_cohort +
+    institute_group +
+    activity_group,
+  family = binomial(link = "logit"),
+  data = nih_nonlinear
+)
+
+# Verify equivalence to the original M9
+max_prediction_difference <- max(
+  abs(fitted(M9) - fitted(M9_reparam))
+)
+
+print(max_prediction_difference)
+
+stopifnot(max_prediction_difference < 1e-6)
+
+# Cluster-robust covariance matrix
+V9_reparam <- sandwich::vcovCL(
+  M9_reparam,
+  cluster = nih_nonlinear$award_id,
+  type = "HC1"
+)
+
+# Joint test of nonlinear components
+robust_nonlinearity_test <- joint_wald_test(
+  M9_reparam,
+  V9_reparam,
+  "nonlinear_"
+)
+
+print(robust_nonlinearity_test, width = Inf)
+```
+
+## Logistic Model Performance Metrics
+
+```{r logistic-performance-metrics}
+library(pROC)
+
+performance_models <- list(
+  M2 = M2,
+  M3 = M3,
+  M7 = M7,
+  M8 = M8,
+  M9 = M9,
+  M10 = M10
+)
+
+model_performance <- bind_rows(
+  lapply(names(performance_models), function(nm) {
+
+    m <- performance_models[[nm]]
+    p <- fitted(m)
+    y <- model.response(model.frame(m))
+
+    tibble(
+      model = nm,
+      AUC = as.numeric(
+        pROC::auc(
+          pROC::roc(y, p, quiet = TRUE,
+                    direction = "<")
+        )
+      ),
+      Brier_score = mean((y - p)^2),
+      Log_loss = -mean(
+        y * log(p) + (1 - y) * log1p(-p)
+      ),
+      McFadden_R2 = 1 - deviance(m) / m$null.deviance
+    )
+  })
+) %>%
+  arrange(desc(AUC))
+
+print(model_performance, width = Inf)
+```
+
+## ROC Curve Comparison
+
+```{r roc-curve-comparison}
+roc_models <- list(
+  M7 = pROC::roc(
+    nih_model$restored, fitted(M7),
+    quiet = TRUE, direction = "<"
+  ),
+  M8 = pROC::roc(
+    nih_model$restored, fitted(M8),
+    quiet = TRUE, direction = "<"
+  ),
+  M9 = pROC::roc(
+    nih_model$restored, fitted(M9),
+    quiet = TRUE, direction = "<"
+  )
+)
+
+pROC::ggroc(roc_models, legacy.axes = TRUE) +
+  geom_abline(
+    intercept = 0,
+    slope = 1,
+    linetype = "dashed",
+    color = "gray50"
+  ) +
+  labs(
+    title = "ROC Curve Comparison",
+    x = "False Positive Rate",
+    y = "True Positive Rate",
+    color = "Model"
+  ) +
+  theme_minimal()
+
+save_figure("roc_curve_comparison")
+```
+
+## Model Calibration Assessment
+
+```{r model-calibration}
+calibration_data <- nih_model %>%
+  mutate(
+    predicted = fitted(M9),
+    probability_group = ntile(predicted, 10)
+  ) %>%
+  group_by(probability_group) %>%
+  summarise(
+    n = n(),
+    mean_predicted = mean(predicted),
+    observed_rate = mean(restored),
+    calibration_error = observed_rate - mean_predicted,
+    .groups = "drop"
+  )
+
+print(calibration_data, width = Inf)
+
+ggplot(
+  calibration_data,
+  aes(x = mean_predicted, y = observed_rate)
+) +
+  geom_abline(
+    intercept = 0,
+    slope = 1,
+    linetype = "dashed",
+    color = "gray50"
+  ) +
+  geom_line(color = "steelblue") +
+  geom_point(color = "steelblue", size = 3) +
+  coord_equal(xlim = c(0, 1), ylim = c(0, 1)) +
+  labs(
+    title = "Calibration of the Fully Adjusted Model",
+    x = "Mean Predicted Probability",
+    y = "Observed Restoration Rate"
+  ) +
+  theme_minimal()
+
+save_figure("model_calibration")
+```
+
+## Logistic Regression Residual Diagnostics
+
+```{r logistic-residual-diagnostics}
+diagnostic_data <- nih_model %>%
+  mutate(
+    fitted_probability = fitted(M9),
+    pearson_residual = residuals(M9, type = "pearson"),
+    deviance_residual = residuals(M9, type = "deviance"),
+    leverage = hatvalues(M9),
+    cooks_distance = cooks.distance(M9)
+  )
+
+summary(diagnostic_data$pearson_residual)
+summary(diagnostic_data$deviance_residual)
+
+ggplot(
+  diagnostic_data,
+  aes(x = fitted_probability, y = deviance_residual)
+) +
+  geom_point(alpha = 0.15, size = 1) +
+  geom_hline(yintercept = 0, linetype = "dashed") +
+  labs(
+    title = "Deviance Residuals versus Fitted Probabilities",
+    x = "Fitted Probability",
+    y = "Deviance Residual"
+  ) +
+  theme_minimal()
+
+save_figure("deviance_residuals")
+```
+
+## Influential Observation Diagnostics
+
+```{r influential-observations}
+n <- nobs(M9)
+p <- M9$rank
+
+leverage_threshold <- 2 * p / n
+cooks_threshold <- 4 / n
+
+influence_summary <- diagnostic_data %>%
+  summarise(
+    large_pearson_residuals =
+      sum(abs(pearson_residual) > 2),
+    high_leverage =
+      sum(leverage > leverage_threshold),
+    high_cooks_distance =
+      sum(cooks_distance > cooks_threshold),
+    max_leverage = max(leverage),
+    max_cooks_distance = max(cooks_distance)
+  )
+
+print(influence_summary, width = Inf)
+
+diagnostic_data %>%
+  arrange(desc(cooks_distance)) %>%
+  select(
+    award_id,
+    restored,
+    funds_remaining,
+    fitted_probability,
+    pearson_residual,
+    leverage,
+    cooks_distance
+  ) %>%
+  slice_head(n = 10) %>%
+  print(width = Inf)
+```
+
+## Cook's Distance Visualization
+
+```{r cooks-distance-visualization}
+diagnostic_data <- diagnostic_data %>%
+  mutate(observation = row_number())
+
+ggplot(
+  diagnostic_data,
+  aes(x = observation, y = cooks_distance)
+) +
+  geom_point(alpha = 0.4, size = 1) +
+  geom_hline(
+    yintercept = cooks_threshold,
+    linetype = "dashed",
+    color = "red"
+  ) +
+  labs(
+    title = "Cook's Distance for the Fully Adjusted Model",
+    x = "Observation Index",
+    y = "Cook's Distance"
+  ) +
+  theme_minimal()
+
+save_figure("cooks_distance")
+```
+
+## Award-Level Influence Screening
+
+```{r award-level-influence}
+award_influence <- diagnostic_data %>%
+  group_by(award_id) %>%
+  summarise(
+    n_records = n(),
+    total_cooks_distance = sum(cooks_distance),
+    max_cooks_distance = max(cooks_distance),
+    max_abs_pearson = max(abs(pearson_residual)),
+    total_leverage = sum(leverage),
+    .groups = "drop"
+  ) %>%
+  arrange(desc(total_cooks_distance))
+
+print(
+  head(award_influence, 15),
+  width = Inf
+)
+```
+
+## Influential Award Sensitivity Analysis
+
+```{r influential-award-sensitivity}
+top_influential_awards <- award_influence %>%
+  slice_head(n = 10) %>%
+  pull(award_id)
+
+nih_influence_sensitivity <- nih_model %>%
+  filter(!award_id %in% top_influential_awards)
+
+M9_influence <- update(
+  M9,
+  data = nih_influence_sensitivity
+)
+
+V9_influence <- sandwich::vcovCL(
+  M9_influence,
+  cluster = nih_influence_sensitivity$award_id,
+  type = "HC1"
+)
+
+influence_sensitivity_tests <- bind_rows(
+  joint_wald_test(M9, V9, "funds_ihs") %>%
+    mutate(model = "Original M9"),
+  joint_wald_test(
+    M9_influence,
+    V9_influence,
+    "funds_ihs"
+  ) %>%
+    mutate(model = "Excluding influential awards")
+) %>%
+  select(model, everything())
+
+print(influence_sensitivity_tests, width = Inf)
+
+cat("Original observations:", nobs(M9), "\n")
+cat("Sensitivity observations:", nobs(M9_influence), "\n")
+cat("Converged:", M9_influence$converged, "\n")
+cat("Missing coefficients:",
+    sum(is.na(coef(M9_influence))), "\n")
+```
+
+## Funding Curve Influence Sensitivity
+
+```{r funding-curve-influence}
+funding_grid <- seq(
+  quantile(nih_model$funds_ihs, 0.01),
+  quantile(nih_model$funds_ihs, 0.99),
+  length.out = 150
+)
+
+average_probability <- function(model, x, data) {
+
+  new_data <- data
+  new_data$funds_ihs <- x
+
+  mean(
+    predict(
+      model,
+      newdata = new_data,
+      type = "response"
+    )
+  )
+}
+
+influence_curves <- tibble(
+  funds_ihs = funding_grid,
+  original = sapply(funding_grid, function(x) {
+    average_probability(M9, x, nih_model)
+  }),
+  sensitivity = sapply(funding_grid, function(x) {
+    average_probability(
+      M9_influence, x, nih_model
+    )
+  })
+)
+
+influence_curves %>%
+  summarise(
+    mean_absolute_difference =
+      mean(abs(original - sensitivity)),
+    max_absolute_difference =
+      max(abs(original - sensitivity))
+  ) %>%
+  print(width = Inf)
+
+influence_curves %>%
+  pivot_longer(
+    cols = c(original, sensitivity),
+    names_to = "model",
+    values_to = "probability"
+  ) %>%
+  ggplot(
+    aes(
+      x = funds_ihs,
+      y = probability,
+      color = model,
+      linetype = model
+    )
+  ) +
+  geom_line(linewidth = 1) +
+  scale_color_manual(
+    values = c(
+      original = "steelblue",
+      sensitivity = "firebrick"
+    ),
+    labels = c(
+      "Original M9",
+      "Excluding influential awards"
+    )
+  ) +
+  scale_linetype_manual(
+    values = c("solid", "dashed"),
+    labels = c(
+      "Original M9",
+      "Excluding influential awards"
+    )
+  ) +
+  scale_y_continuous(
+    labels = scales::label_percent(),
+    limits = c(0, 1)
+  ) +
+  labs(
+    title = "Sensitivity to Influential Awards",
+    x = "IHS-Transformed Remaining Funding",
+    y = "Adjusted Restoration Probability",
+    color = "Model",
+    linetype = "Model"
+  ) +
+  theme_minimal()
+
+save_figure("funding_influence_sensitivity")
+```
+
+## Adjusted Restoration Probability Function
+
+```{r adjusted-probability-function}
+adjusted_probability <- function(
+    funding, model = M9,
+    V = V9, data = nih_model) {
+
+  new_data <- data
+  new_data$funds_ihs <- asinh(funding / 10000)
+
+  X <- model.matrix(
+    delete.response(terms(model)),
+    data = new_data,
+    contrasts.arg = model$contrasts,
+    xlev = model$xlevels
+  )
+
+  beta <- coef(model)
+
+  X <- X[, names(beta), drop = FALSE]
+  V <- V[names(beta), names(beta)]
+
+  probabilities <- plogis(
+    as.vector(X %*% beta)
+  )
+
+  estimate <- mean(probabilities)
+
+  gradient <- colMeans(
+    X * (probabilities * (1 - probabilities))
+  )
+
+  se <- sqrt(
+    as.numeric(t(gradient) %*% V %*% gradient)
+  )
+
+  # Logit-scale confidence interval
+  logit_se <- se / (estimate * (1 - estimate))
+
+  tibble(
+    funding = funding,
+    funds_ihs = asinh(funding / 10000),
+    probability = estimate,
+    standard_error = se,
+    lower_CI = plogis(
+      qlogis(estimate) - 1.96 * logit_se
+    ),
+    upper_CI = plogis(
+      qlogis(estimate) + 1.96 * logit_se
+    )
+  )
+}
+```
+
+## Adjusted Probabilities at Representative Funding Amounts
+
+```{r representative-funding-probabilities}
+representative_funding <- c(
+  -100000,
+  0,
+  10000,
+  50000,
+  100000,
+  250000,
+  500000,
+  1000000,
+  5000000,
+  10000000
+)
+
+adjusted_probability_table <- bind_rows(
+  lapply(
+    representative_funding,
+    adjusted_probability
+  )
+)
+
+print(adjusted_probability_table, width = Inf)
+
+quantile(
+  nih_model$funds_remaining,
+  probs = c(0, 0.01, 0.10, 0.25, 0.50,
+            0.75, 0.90, 0.99, 1)
+)
+```
+
+## Adjusted Funding-Restoration Probability Curve
+
+```{r adjusted-funding-probability-curve}
+adjusted_curve_grid <- seq(
+  quantile(nih_model$funds_ihs, 0.01),
+  quantile(nih_model$funds_ihs, 0.99),
+  length.out = 200
+)
+
+adjusted_curve <- bind_rows(
+  lapply(
+    10000 * sinh(adjusted_curve_grid),
+    adjusted_probability
+  )
+)
+
+ggplot(
+  adjusted_curve,
+  aes(x = funds_ihs, y = probability)
+) +
+  geom_ribbon(
+    aes(ymin = lower_CI, ymax = upper_CI),
+    fill = "steelblue",
+    alpha = 0.20
+  ) +
+  geom_line(
+    color = "steelblue",
+    linewidth = 1
+  ) +
+  geom_rug(
+    data = nih_model,
+    aes(x = funds_ihs),
+    inherit.aes = FALSE,
+    alpha = 0.04
+  ) +
+  scale_y_continuous(
+    labels = scales::label_percent(),
+    limits = c(0, 1)
+  ) +
+  labs(
+    title = "Adjusted Funding-Restoration Relationship",
+    subtitle = "Pointwise 95% cluster-robust confidence intervals",
+    x = "IHS-Transformed Remaining Funding",
+    y = "Adjusted Restoration Probability"
+  ) +
+  theme_minimal()
+
+save_figure(
+  "adjusted_funding_probability",
+  width = 8
+)
+```
+
+## Adjusted Probability Curve in Dollar Amounts
+
+```{r adjusted-funding-dollar-curve}
+dollar_breaks <- c(
+  -100000,
+  0,
+  10000,
+  100000,
+  1000000,
+  10000000
+)
+
+ggplot(
+  adjusted_curve,
+  aes(x = funds_ihs, y = probability)
+) +
+  geom_ribbon(
+    aes(ymin = lower_CI, ymax = upper_CI),
+    fill = "steelblue",
+    alpha = 0.20
+  ) +
+  geom_line(
+    color = "steelblue",
+    linewidth = 1
+  ) +
+  scale_x_continuous(
+    breaks = asinh(dollar_breaks / 10000),
+    labels = c(
+      "-$100K", "$0", "$10K",
+      "$100K", "$1M", "$10M"
+    )
+  ) +
+  scale_y_continuous(
+    labels = scales::label_percent(),
+    limits = c(0, 1)
+  ) +
+  labs(
+    title = "Remaining Funding and Restoration Probability",
+    subtitle = "Adjusted for cohort, institute, and activity code",
+    x = "Remaining Funding (IHS Scale)",
+    y = "Adjusted Restoration Probability"
+  ) +
+  theme_minimal()
+
+save_figure(
+  "adjusted_funding_dollar_curve",
+  width = 8
+)
+```
+
+## Conditional Funding Odds Ratio Contrasts
+
+```{r funding-odds-ratio-contrasts}
+funding_OR <- function(F1, F2) {
+
+  new_data <- nih_model[rep(1, 2), ]
+
+  new_data$funds_ihs <- asinh(
+    c(F1, F2) / 10000
+  )
+
+  X <- model.matrix(
+    delete.response(terms(M9)),
+    data = new_data,
+    contrasts.arg = M9$contrasts,
+    xlev = M9$xlevels
+  )
+
+  X <- X[, names(coef(M9)), drop = FALSE]
+
+  contrast <- X[2, ] - X[1, ]
+
+  log_OR <- sum(contrast * coef(M9))
+
+  se <- sqrt(
+    as.numeric(t(contrast) %*% V9 %*% contrast)
+  )
+
+  tibble(
+    initial_funding = F1,
+    final_funding = F2,
+    odds_ratio = exp(log_OR),
+    lower_CI = exp(log_OR - 1.96 * se),
+    upper_CI = exp(log_OR + 1.96 * se),
+    p_value = 2 * pnorm(-abs(log_OR / se))
+  )
+}
+
+funding_OR_table <- bind_rows(
+  funding_OR(0, 10000),
+  funding_OR(10000, 20000),
+  funding_OR(50000, 100000),
+  funding_OR(100000, 200000),
+  funding_OR(250000, 500000),
+  funding_OR(500000, 1000000),
+  funding_OR(1000000, 2000000),
+  funding_OR(5000000, 10000000)
+)
+
+print(funding_OR_table, width = Inf)
+```
+
+## Sensitivity to IHS Scaling
+
+```{r ihs-scaling-sensitivity}
+nih_sensitivity <- nih_model %>%
+  mutate(
+    funds_ihs_1k = asinh(funds_remaining / 1000),
+    funds_ihs_100k = asinh(funds_remaining / 100000)
+  )
+
+M9_scale_1k <- glm(
+  restored ~ splines::ns(funds_ihs_1k, df = 4) +
+    disruption_cohort + institute_group + activity_group,
+  data = nih_sensitivity,
+  family = binomial("logit")
+)
+
+M9_scale_100k <- glm(
+  restored ~ splines::ns(funds_ihs_100k, df = 4) +
+    disruption_cohort + institute_group + activity_group,
+  data = nih_sensitivity,
+  family = binomial("logit")
+)
+
+AIC(M9, M9_scale_1k, M9_scale_100k)
+BIC(M9, M9_scale_1k, M9_scale_100k)
+```
+
+## Alternative Temporal Specification
+
+```{r temporal-specification-sensitivity}
+M9_temporal <- glm(
+  restored ~ splines::ns(funds_ihs, df = 4) +
+    splines::ns(followup_100, df = 4) +
+    institute_group + activity_group,
+  data = nih_model,
+  family = binomial("logit")
+)
+
+AIC(M9, M9_temporal)
+BIC(M9, M9_temporal)
+```
+
+## Alternative Category Consolidation
+
+```{r category-grouping-sensitivity}
+group_by_frequency <- function(x, minimum = 60) {
+
+  counts <- table(x)
+
+  sparse <- names(counts[counts < minimum])
+
+  factor(
+    ifelse(
+      as.character(x) %in% sparse,
+      "Other",
+      as.character(x)
+    )
+  )
+}
+
+nih_frequency <- nih_analysis %>%
+  mutate(
+    institute_frequency = group_by_frequency(institute),
+    activity_frequency = group_by_frequency(activity_code)
+  )
+
+M9_frequency <- glm(
+  restored ~ splines::ns(funds_ihs, df = 4) +
+    disruption_cohort +
+    institute_frequency + activity_frequency,
+  data = nih_frequency,
+  family = binomial("logit")
+)
+
+AIC(M9, M9_frequency)
+BIC(M9, M9_frequency)
+
+summary(M9_frequency)$coefficients %>%
+  head()
+```
+
+## Negative Funding Sensitivity
+
+```{r negative-funding-sensitivity}
+nih_nonnegative <- nih_model %>%
+  filter(funds_remaining >= 0)
+
+M9_nonnegative <- update(
+  M9,
+  data = nih_nonnegative
+)
+
+cat(
+  "Excluded observations:",
+  nrow(nih_model) - nrow(nih_nonnegative),
+  "\n"
+)
+
+cat(
+  "Remaining observations:",
+  nobs(M9_nonnegative),
+  "\n"
+)
+```
+
+## Sensitivity Analysis Joint Funding Tests
+
+```{r sensitivity-joint-tests}
+sensitivity_models <- list(
+  Original = M9,
+  Scale_1k = M9_scale_1k,
+  Scale_100k = M9_scale_100k,
+  Alternative_Temporal = M9_temporal,
+  Frequency_Grouping = M9_frequency,
+  Nonnegative_Funding = M9_nonnegative
+)
+
+sensitivity_datasets <- list(
+  Original = nih_model,
+  Scale_1k = nih_sensitivity,
+  Scale_100k = nih_sensitivity,
+  Alternative_Temporal = nih_model,
+  Frequency_Grouping = nih_frequency,
+  Nonnegative_Funding = nih_nonnegative
+)
+
+sensitivity_diagnostics <- bind_rows(
+  lapply(names(sensitivity_models), function(nm) {
+
+    m <- sensitivity_models[[nm]]
+
+    tibble(
+      model = nm,
+      observations = nobs(m),
+      converged = m$converged,
+      missing_coefficients = sum(is.na(coef(m))),
+      max_abs_coefficient = max(abs(coef(m)), na.rm = TRUE),
+      max_standard_error = max(
+        sqrt(diag(vcov(m))), na.rm = TRUE
+      )
+    )
+  })
+)
+
+print(sensitivity_diagnostics, width = Inf)
+
+sensitivity_tests <- bind_rows(
+  lapply(names(sensitivity_models), function(nm) {
+
+    m <- sensitivity_models[[nm]]
+    d <- sensitivity_datasets[[nm]]
+
+    stopifnot(nobs(m) == nrow(d))
+
+    V <- sandwich::vcovCL(
+      m,
+      cluster = d$award_id,
+      type = "HC1"
+    )
+
+    joint_wald_test(m, V, "funds_ihs") %>%
+      mutate(model = nm)
+  })
+) %>%
+  select(model, everything())
+
+print(sensitivity_tests, width = Inf)
+```
+
+## Adjusted Probability Sensitivity Comparison
+
+```{r sensitivity-probability-curves}
+sensitivity_funding_grid <- 10000 * sinh(
+  adjusted_curve_grid
+)
+
+sensitivity_curves <- bind_rows(
+  lapply(names(sensitivity_models), function(nm) {
+
+    m <- sensitivity_models[[nm]]
+
+    reference_data <- if (nm == "Frequency_Grouping") {
+      nih_frequency
+    } else {
+      nih_model
+    }
+
+    probabilities <- sapply(
+      sensitivity_funding_grid,
+      function(F) {
+
+        d <- reference_data
+
+        d$funds_ihs <- asinh(F / 10000)
+        d$funds_ihs_1k <- asinh(F / 1000)
+        d$funds_ihs_100k <- asinh(F / 100000)
+
+        mean(
+          predict(m, newdata = d, type = "response")
+        )
+      }
+    )
+
+    tibble(
+      model = nm,
+      funding = sensitivity_funding_grid,
+      funds_ihs = asinh(funding / 10000),
+      probability = probabilities
+    )
+  })
+)
+
+original_curve <- sensitivity_curves %>%
+  filter(model == "Original") %>%
+  select(funding, original_probability = probability)
+
+sensitivity_differences <- sensitivity_curves %>%
+  left_join(original_curve, by = "funding") %>%
+  group_by(model) %>%
+  summarise(
+    mean_absolute_difference = mean(
+      abs(probability - original_probability)
+    ),
+    max_absolute_difference = max(
+      abs(probability - original_probability)
+    ),
+    .groups = "drop"
+  )
+
+print(sensitivity_differences, width = Inf)
+
+ggplot(
+  sensitivity_curves,
+  aes(
+    x = funds_ihs,
+    y = probability,
+    color = model,
+    linetype = model
+  )
+) +
+  geom_line(linewidth = 0.9) +
+  scale_x_continuous(
+    breaks = asinh(
+      c(0, 10000, 100000, 1000000, 10000000) / 10000
+    ),
+    labels = c("$0", "$10K", "$100K", "$1M", "$10M")
+  ) +
+  scale_y_continuous(
+    labels = scales::label_percent(),
+    limits = c(0, 1)
+  ) +
+  labs(
+    title = "Sensitivity of the Adjusted Funding Relationship",
+    x = "Remaining Funding (IHS Scale)",
+    y = "Adjusted Restoration Probability",
+    color = "Specification",
+    linetype = "Specification"
+  ) +
+  theme_minimal() +
+  theme(legend.position = "bottom")
+
+save_figure(
+  "final_sensitivity_comparison",
+  width = 9,
+  height = 5.5
+)
+```
+
+## Final Sensitivity Model Comparison
+
+```{r final-sensitivity-model-comparison}
+sensitivity_fit <- bind_rows(
+  lapply(names(sensitivity_models), function(nm) {
+
+    m <- sensitivity_models[[nm]]
+
+    tibble(
+      model = nm,
+      observations = nobs(m),
+      parameters = m$rank,
+      AIC = AIC(m),
+      BIC = BIC(m),
+      McFadden_R2 = 1 - deviance(m) / m$null.deviance
+    )
+  })
+) %>%
+  filter(observations == nobs(M9)) %>%
+  arrange(AIC) %>%
+  mutate(
+    delta_AIC = AIC - min(AIC),
+    delta_BIC = BIC - min(BIC)
+  )
+
+print(sensitivity_fit, width = Inf)
+```
+
+## Restoration Classification Assessment
+
+```{r restoration-classification-assessment}
+nih_analysis %>%
+  count(detailed_status, restored) %>%
+  arrange(restored, desc(n))
+```
+## Alternative Restoration Classifications
+
+```{r alternative-restoration-classifications}
+unconfirmed_labels <- c(
+  "Reinstated (unconfirmed)",
+  "Unfrozen (unconfirmed)"
+)
+
+nih_classification <- nih_analysis %>%
+  mutate(
+    unconfirmed = detailed_status %in% unconfirmed_labels
+  )
+
+nih_confirmed <- nih_classification %>%
+  filter(!unconfirmed)
+
+nih_conservative <- nih_classification %>%
+  mutate(
+    restored = if_else(unconfirmed, 0L, restored)
+  )
+
+classification_summary <- bind_rows(
+  Original = nih_classification,
+  Exclusion = nih_confirmed,
+  Conservative = nih_conservative,
+  .id = "specification"
+) %>%
+  group_by(specification) %>%
+  summarise(
+    observations = n(),
+    restored_count = sum(restored),
+    disrupted_count = sum(restored == 0),
+    restoration_rate = mean(restored),
+    .groups = "drop"
+  )
+
+print(classification_summary, width = Inf)
+```
+## Restoration Classification Sensitivity Models
+
+```{r restoration-classification-models}
+M9_confirmed <- update(
+  M9,
+  data = nih_confirmed
+)
+
+M9_conservative <- update(
+  M9,
+  data = nih_conservative
+)
+
+classification_models <- list(
+  Original = M9,
+  Exclusion = M9_confirmed,
+  Conservative = M9_conservative
+)
+
+classification_data <- list(
+  Original = nih_model,
+  Exclusion = nih_confirmed,
+  Conservative = nih_conservative
+)
+
+classification_diagnostics <- bind_rows(
+  lapply(names(classification_models), function(nm) {
+
+    m <- classification_models[[nm]]
+
+    tibble(
+      specification = nm,
+      observations = nobs(m),
+      parameters = m$rank,
+      converged = m$converged,
+      missing_coefficients = sum(is.na(coef(m))),
+      max_SE = max(
+        sqrt(diag(vcov(m))),
+        na.rm = TRUE
+      ),
+      min_probability = min(fitted(m)),
+      max_probability = max(fitted(m))
+    )
+  })
+)
+
+print(classification_diagnostics, width = Inf)
+```
+## Restoration Classification Robust Inference
+
+```{r restoration-classification-inference}
+classification_vcov <- lapply(
+  names(classification_models),
+  function(nm) {
+    sandwich::vcovCL(
+      classification_models[[nm]],
+      cluster = classification_data[[nm]]$award_id,
+      type = "HC1"
+    )
+  }
+)
+
+names(classification_vcov) <- names(
+  classification_models
+)
+
+classification_wald <- bind_rows(
+  lapply(names(classification_models), function(nm) {
+
+    m <- classification_models[[nm]]
+    V <- classification_vcov[[nm]]
+
+    idx <- grep(
+      "ns(funds_ihs",
+      names(coef(m)),
+      fixed = TRUE
+    )
+
+    b <- coef(m)[idx]
+    V_sub <- V[idx, idx, drop = FALSE]
+
+    W <- as.numeric(
+      t(b) %*% solve(V_sub, b)
+    )
+
+    tibble(
+      specification = nm,
+      Wald_chisq = W,
+      df = length(idx),
+      p_value = pchisq(
+        W,
+        df = length(idx),
+        lower.tail = FALSE
+      )
+    )
+  })
+)
+
+print(classification_wald, width = Inf)
+```
+## Restoration Classification Probability Curves
+
+```{r restoration-classification-curves}
+classification_grid <- seq(
+  quantile(nih_model$funds_ihs, 0.01),
+  quantile(nih_model$funds_ihs, 0.99),
+  length.out = 200
+)
+
+classification_curves <- bind_rows(
+  lapply(names(classification_models), function(nm) {
+
+    m <- classification_models[[nm]]
+
+    bind_rows(
+      lapply(classification_grid, function(z) {
+
+        new_data <- nih_model
+        new_data$funds_ihs <- z
+
+        probabilities <- predict(
+          m,
+          newdata = new_data,
+          type = "response"
+        )
+
+        tibble(
+          specification = nm,
+          funds_ihs = z,
+          funds_remaining = 10000 * sinh(z),
+          adjusted_probability = mean(probabilities)
+        )
+      })
+    )
+  })
+)
+
+classification_curves$specification <- factor(
+  classification_curves$specification,
+  levels = c("Original", "Exclusion", "Conservative")
+)
+
+ggplot(
+  classification_curves,
+  aes(
+    x = funds_ihs,
+    y = adjusted_probability,
+    color = specification,
+    linetype = specification
+  )
+) +
+  geom_line(linewidth = 1.1) +
+  scale_x_continuous(
+    breaks = asinh(
+      c(0, 10000, 100000, 1000000, 10000000) / 10000
+    ),
+    labels = c("$0", "$10K", "$100K", "$1M", "$10M")
+  ) +
+  scale_y_continuous(
+    labels = scales::label_percent(),
+    limits = c(0, 1)
+  ) +
+  labs(
+    title = "Sensitivity to Restoration Classification",
+    x = "Remaining Funding (IHS Scale)",
+    y = "Adjusted Restoration Probability",
+    color = "Specification",
+    linetype = "Specification"
+  ) +
+  theme_minimal() +
+  theme(legend.position = "bottom")
+
+save_figure(
+  "restoration_classification_sensitivity",
+  width = 9,
+  height = 5.5
+)
+```
+
+## Restoration Classification Curve Differences
+
+```{r restoration-classification-differences}
+classification_differences <- classification_curves %>%
+  select(
+    specification,
+    funds_ihs,
+    adjusted_probability
+  ) %>%
+  pivot_wider(
+    names_from = specification,
+    values_from = adjusted_probability
+  ) %>%
+  summarise(
+    Exclusion_mean = mean(abs(Exclusion - Original)),
+    Exclusion_max = max(abs(Exclusion - Original)),
+    Conservative_mean = mean(abs(Conservative - Original)),
+    Conservative_max = max(abs(Conservative - Original))
+  ) %>%
+  pivot_longer(
+    everything(),
+    names_to = c("specification", ".value"),
+    names_sep = "_"
+  ) %>%
+  rename(
+    mean_absolute_difference = mean,
+    max_absolute_difference = max
+  )
+
+print(classification_differences, width = Inf)
+```
+
+## Restoration Classification Probability Contrasts
+
+```{r restoration-classification-contrasts}
+classification_funding_levels <- c(
+  0, 10000, 50000, 100000,
+  250000, 500000, 1000000,
+  5000000, 10000000
+)
+
+classification_probability_table <- bind_rows(
+  lapply(names(classification_models), function(nm) {
+
+    m <- classification_models[[nm]]
+
+    bind_rows(
+      lapply(classification_funding_levels, function(F) {
+
+        new_data <- nih_model
+        new_data$funds_ihs <- asinh(F / 10000)
+
+        tibble(
+          specification = nm,
+          funds_remaining = F,
+          adjusted_probability = mean(
+            predict(
+              m,
+              newdata = new_data,
+              type = "response"
+            )
+          )
+        )
+      })
+    )
+  })
+) %>%
+  pivot_wider(
+    names_from = specification,
+    values_from = adjusted_probability
+  ) %>%
+  mutate(
+    Exclusion_difference = Exclusion - Original,
+    Conservative_difference = Conservative - Original
+  )
+
+print(classification_probability_table, width = Inf)
+```
+## Award-Grouped Cross-Validation Folds
+
+```{r award-grouped-cv-folds}
+set.seed(42)
+
+K <- 5
+
+award_folds <- nih_analysis %>%
+  distinct(award_id) %>%
+  mutate(
+    fold = sample(
+      rep(seq_len(K), length.out = n())
+    )
+  )
+
+nih_cv <- nih_analysis %>%
+  left_join(award_folds, by = "award_id")
+
+fold_summary <- nih_cv %>%
+  group_by(fold) %>%
+  summarise(
+    observations = n(),
+    unique_awards = n_distinct(award_id),
+    restored_count = sum(restored),
+    disrupted_count = sum(restored == 0),
+    restoration_rate = mean(restored),
+    .groups = "drop"
+  )
+
+print(fold_summary, width = Inf)
+```
+## Cross-Validation Fold Integrity
+
+```{r cv-fold-integrity}
+fold_integrity <- nih_cv %>%
+  group_by(award_id) %>%
+  summarise(
+    number_of_folds = n_distinct(fold),
+    .groups = "drop"
+  )
+
+cv_integrity_summary <- tibble(
+  total_observations = nrow(nih_cv),
+  unique_awards = n_distinct(nih_cv$award_id),
+  missing_fold_assignments = sum(is.na(nih_cv$fold)),
+  awards_in_multiple_folds = sum(
+    fold_integrity$number_of_folds > 1
+  ),
+  total_folds = n_distinct(nih_cv$fold)
+)
+
+print(cv_integrity_summary, width = Inf)
+
+stopifnot(
+  nrow(nih_cv) == nrow(nih_analysis),
+  !anyNA(nih_cv$fold),
+  all(fold_integrity$number_of_folds == 1),
+  n_distinct(nih_cv$fold) == K
+)
+```
+## Cross-Validation Preprocessing Functions
+
+```{r cv-preprocessing-functions}
+learn_grouping <- function(data, variable, minimum = 20) {
+
+  data %>%
+    group_by(category = as.character(.data[[variable]])) %>%
+    summarise(
+      n = n(),
+      restored_count = sum(restored),
+      disrupted_count = sum(restored == 0),
+      .groups = "drop"
+    ) %>%
+    filter(
+      n >= minimum,
+      restored_count > 0,
+      disrupted_count > 0
+    ) %>%
+    pull(category)
+}
+
+apply_grouping <- function(x, retained, other_label) {
+
+  x <- as.character(x)
+
+  if_else(
+    x %in% retained,
+    x,
+    other_label
+  )
+}
+
+prepare_cv_fold <- function(train, validation) {
+
+  retained_institutes <- learn_grouping(
+    train, "institute"
+  )
+
+  retained_activities <- learn_grouping(
+    train, "activity_code"
+  )
+
+  transform_data <- function(data) {
+
+    data %>%
+      mutate(
+        institute_group = apply_grouping(
+          institute,
+          retained_institutes,
+          "Other Institutes"
+        ),
+        activity_group = apply_grouping(
+          activity_code,
+          retained_activities,
+          "Other Activity Codes"
+        ),
+        funds_ihs = asinh(funds_remaining / 10000)
+      )
+  }
+
+  train <- transform_data(train)
+  validation <- transform_data(validation)
+
+  factor_variables <- c(
+    "institute_group",
+    "activity_group",
+    "disruption_cohort"
+  )
+
+  for (v in factor_variables) {
+
+    train[[v]] <- factor(
+      as.character(train[[v]])
+    )
+
+    validation[[v]] <- factor(
+      as.character(validation[[v]]),
+      levels = levels(train[[v]])
+    )
+  }
+
+  stopifnot(
+    !anyNA(validation[, factor_variables]),
+    !anyNA(train[, factor_variables]),
+    length(intersect(
+      train$award_id,
+      validation$award_id
+    )) == 0
+  )
+
+  list(
+    train = train,
+    validation = validation
+  )
+}
+```
+
+
+## Cross-Validation Preprocessing Verification
+
+```{r cv-preprocessing-verification}
+cv_prepared <- lapply(seq_len(K), function(k) {
+
+  train <- nih_cv %>%
+    filter(fold != k)
+
+  validation <- nih_cv %>%
+    filter(fold == k)
+
+  prepare_cv_fold(train, validation)
+})
+
+cv_preprocessing_summary <- bind_rows(
+  lapply(seq_len(K), function(k) {
+
+    train <- cv_prepared[[k]]$train
+    validation <- cv_prepared[[k]]$validation
+
+    tibble(
+      fold = k,
+      training_n = nrow(train),
+      validation_n = nrow(validation),
+      institute_levels = nlevels(
+        train$institute_group
+      ),
+      activity_levels = nlevels(
+        train$activity_group
+      ),
+      cohort_levels = nlevels(
+        train$disruption_cohort
+      ),
+      overlapping_awards = length(
+        intersect(
+          train$award_id,
+          validation$award_id
+        )
+      ),
+      missing_validation_values = sum(
+        is.na(
+          validation[, c(
+            "funds_ihs",
+            "institute_group",
+            "activity_group",
+            "disruption_cohort"
+          )]
+        )
+      )
+    )
+  })
+)
+
+print(cv_preprocessing_summary, width = Inf)
+```
+
+## Cross-Validation Model Specifications
+
+```{r cv-model-specifications}
+cv_formulas <- list(
+
+  M7 = restored ~
+    splines::ns(funds_ihs, df = 4) +
+    disruption_cohort,
+
+  M8 = restored ~
+    funds_ihs +
+    disruption_cohort +
+    institute_group +
+    activity_group,
+
+  M9 = restored ~
+    splines::ns(funds_ihs, df = 4) +
+    disruption_cohort +
+    institute_group +
+    activity_group,
+
+  M10 = restored ~
+    disruption_cohort +
+    institute_group +
+    activity_group
+)
+
+cv_formulas
+```
+## Cross-Validation Model Fitting
+
+```{r cv-model-fitting}
+cv_models <- lapply(seq_len(K), function(k) {
+
+  train <- cv_prepared[[k]]$train
+
+  lapply(cv_formulas, function(formula) {
+
+    glm(
+      formula,
+      data = train,
+      family = binomial(link = "logit")
+    )
+  })
+})
+
+cv_model_diagnostics <- bind_rows(
+  lapply(seq_len(K), function(k) {
+
+    bind_rows(
+      lapply(names(cv_models[[k]]), function(nm) {
+
+        m <- cv_models[[k]][[nm]]
+
+        tibble(
+          fold = k,
+          model = nm,
+          observations = nobs(m),
+          parameters = m$rank,
+          converged = m$converged,
+          missing_coefficients = sum(is.na(coef(m))),
+          max_SE = max(
+            sqrt(diag(vcov(m))),
+            na.rm = TRUE
+          )
+        )
+      })
+    )
+  })
+)
+
+print(cv_model_diagnostics, n = Inf, width = Inf)
+```
+## Out-of-Fold Predictions
+
+```{r cv-out-of-fold-predictions}
+cv_predictions <- bind_rows(
+  lapply(seq_len(K), function(k) {
+
+    validation <- cv_prepared[[k]]$validation
+
+    bind_rows(
+      lapply(names(cv_models[[k]]), function(nm) {
+
+        m <- cv_models[[k]][[nm]]
+
+        tibble(
+          fold = k,
+          model = nm,
+          award_id = validation$award_id,
+          restored = validation$restored,
+          predicted_probability = predict(
+            m,
+            newdata = validation,
+            type = "response"
+          )
+        )
+      })
+    )
+  })
+)
+
+cv_prediction_summary <- cv_predictions %>%
+  group_by(model) %>%
+  summarise(
+    predictions = n(),
+    unique_awards = n_distinct(award_id),
+    missing_predictions = sum(
+      is.na(predicted_probability)
+    ),
+    min_probability = min(predicted_probability),
+    max_probability = max(predicted_probability),
+    .groups = "drop"
+  )
+
+print(cv_prediction_summary, width = Inf)
+
+stopifnot(
+  nrow(cv_predictions) == nrow(nih_cv) * length(cv_formulas),
+  all(cv_prediction_summary$predictions == nrow(nih_cv)),
+  all(cv_prediction_summary$missing_predictions == 0),
+  all(is.finite(cv_predictions$predicted_probability)),
+  all(cv_predictions$predicted_probability >= 0),
+  all(cv_predictions$predicted_probability <= 1)
+)
+```
+
+## Fold-Level Cross-Validation Performance
+
+```{r cv-fold-performance}
+calculate_cv_metrics <- function(y, p) {
+
+  epsilon <- 1e-15
+
+  p_clipped <- pmin(
+    pmax(p, epsilon),
+    1 - epsilon
+  )
+
+  tibble(
+    AUC = as.numeric(
+      pROC::auc(
+        pROC::roc(
+          response = y,
+          predictor = p,
+          levels = c(0, 1),
+          direction = "<",
+          quiet = TRUE
+        )
+      )
+    ),
+    Brier = mean((y - p)^2),
+    LogLoss = -mean(
+      y * log(p_clipped) +
+        (1 - y) * log(1 - p_clipped)
+    )
+  )
+}
+
+cv_fold_performance <- cv_predictions %>%
+  group_by(model, fold) %>%
+  group_modify(
+    ~ calculate_cv_metrics(
+      .x$restored,
+      .x$predicted_probability
+    )
+  ) %>%
+  ungroup()
+
+print(cv_fold_performance, n = Inf, width = Inf)
+```
+
+## Cross-Validation Performance Summary
+
+```{r cv-performance-summary}
+cv_performance_summary <- cv_fold_performance %>%
+  group_by(model) %>%
+  summarise(
+    mean_AUC = mean(AUC),
+    sd_AUC = sd(AUC),
+    mean_Brier = mean(Brier),
+    sd_Brier = sd(Brier),
+    mean_LogLoss = mean(LogLoss),
+    sd_LogLoss = sd(LogLoss),
+    .groups = "drop"
+  ) %>%
+  arrange(desc(mean_AUC))
+
+print(cv_performance_summary, width = Inf)
+```
+
+## Pooled Out-of-Fold Performance
+
+```{r cv-pooled-performance}
+cv_pooled_performance <- cv_predictions %>%
+  group_by(model) %>%
+  group_modify(
+    ~ calculate_cv_metrics(
+      .x$restored,
+      .x$predicted_probability
+    )
+  ) %>%
+  ungroup() %>%
+  arrange(desc(AUC))
+
+print(cv_pooled_performance, width = Inf)
+```
+
+## Cross-Validation Performance Visualization
+
+```{r cv-performance-visualization}
+cv_plot_data <- cv_fold_performance %>%
+  pivot_longer(
+    cols = c(AUC, Brier, LogLoss),
+    names_to = "metric",
+    values_to = "value"
+  ) %>%
+  group_by(model, metric) %>%
+  summarise(
+    mean_value = mean(value),
+    sd_value = sd(value),
+    .groups = "drop"
+  ) %>%
+  mutate(
+    model = factor(
+      model,
+      levels = c("M7", "M8", "M9", "M10")
+    ),
+    metric = factor(
+      metric,
+      levels = c("AUC", "Brier", "LogLoss"),
+      labels = c(
+        "AUC (Higher is Better)",
+        "Brier Score (Lower is Better)",
+        "Log Loss (Lower is Better)"
+      )
+    )
+  )
+
+ggplot(
+  cv_plot_data,
+  aes(
+    x = model,
+    y = mean_value,
+    color = model
+  )
+) +
+  geom_point(size = 3) +
+  geom_errorbar(
+    aes(
+      ymin = mean_value - sd_value,
+      ymax = mean_value + sd_value
+    ),
+    width = 0.15,
+    linewidth = 0.8
+  ) +
+  facet_wrap(
+    ~ metric,
+    scales = "free_y",
+    nrow = 1
+  ) +
+  scale_color_manual(
+    values = c(
+      "M7" = "gray55",
+      "M8" = "gray55",
+      "M9" = "steelblue",
+      "M10" = "gray55"
+    )
+  ) +
+  labs(
+    title = "Award-Grouped Cross-Validation Performance",
+    subtitle = "Mean +/- one standard deviation across five folds",
+    x = "Model",
+    y = "Validation Metric"
+  ) +
+  theme_minimal() +
+  theme(
+    legend.position = "none",
+    strip.text = element_text(size = 10)
+  )
+
+save_figure(
+  "cross_validation_performance",
+  width = 10,
+  height = 4.5
+)
+```
+
+## Out-of-Fold Calibration
+
+```{r cv-calibration}
+cv_calibration <- cv_predictions %>%
+  filter(model == "M9") %>%
+  mutate(
+    probability_decile = ntile(
+      predicted_probability, 10
+    )
+  ) %>%
+  group_by(probability_decile) %>%
+  summarise(
+    observations = n(),
+    mean_predicted = mean(predicted_probability),
+    observed_rate = mean(restored),
+    calibration_error = observed_rate - mean_predicted,
+    .groups = "drop"
+  )
+
+print(cv_calibration, n = Inf, width = Inf)
+
+ggplot(
+  cv_calibration,
+  aes(
+    x = mean_predicted,
+    y = observed_rate
+  )
+) +
+  geom_abline(
+    intercept = 0,
+    slope = 1,
+    linetype = "dashed",
+    color = "gray50"
+  ) +
+  geom_line(color = "steelblue") +
+  geom_point(
+    color = "steelblue",
+    size = 3
+  ) +
+  scale_x_continuous(
+    labels = scales::label_percent(),
+    limits = c(0, 1)
+  ) +
+  scale_y_continuous(
+    labels = scales::label_percent(),
+    limits = c(0, 1)
+  ) +
+  coord_equal() +
+  labs(
+    title = "Out-of-Fold Calibration of M9",
+    subtitle = "Five-fold award-grouped cross-validation",
+    x = "Mean Predicted Restoration Probability",
+    y = "Observed Restoration Proportion"
+  ) +
+  theme_minimal()
+
+save_figure(
+  "cross_validation_calibration",
+  width = 6,
+  height = 5.5
+)
+```
+
+
+
+
+
